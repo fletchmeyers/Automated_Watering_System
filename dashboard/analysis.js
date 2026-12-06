@@ -610,6 +610,114 @@ async function runAnalysisPlot() {
   }
 }
 
+// ── Download ──────────────────────────────────────────────────────────────────
+// The plotted fields over the plotted window, as the Pi stored them: every
+// reading, not smoothed, with temperatures in the unit picked at the top of
+// the page. Times are the Pi's (its local time, like everywhere on the page).
+//   CSV: a row per time, a column per field, for a spreadsheet. Fields read
+//        at different moments leave the other columns blank on that row.
+//   JSON: each field's readings as [time, value] pairs, for a script.
+
+function toggleDownloadMenu(open) {
+  const menu = document.getElementById('download-menu');
+  const btn = document.getElementById('download-btn');
+  const show = open ?? menu.hidden;
+  menu.hidden = !show;
+  btn.setAttribute('aria-expanded', String(show));
+}
+
+document.addEventListener('click', e => {
+  if (!e.target.closest('.download-wrap')) toggleDownloadMenu(false);
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') toggleDownloadMenu(false);
+});
+
+function downloadUnit(f) {
+  if (isTempField(f)) return useFahrenheit ? '°F' : '°C';
+  const m = /\(([^)]+)\)/.exec(UNIT_TITLES[f.key] || f.label);
+  return m ? m[1] : '';
+}
+
+function csvCell(value) {
+  const s = String(value ?? '');
+  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+function analysisCsv(series) {
+  const rows = new Map();   // time -> a value per field
+  series.forEach(({ points }, i) => {
+    for (const [ts, v] of points) {
+      if (!rows.has(ts)) rows.set(ts, new Array(series.length).fill(''));
+      rows.get(ts)[i] = v;
+    }
+  });
+  const head = ['time (Pi)', ...series.map(({ f }) => fieldLabel(f))];
+  const lines = [head, ...[...rows.keys()].sort().map(ts => [ts.replace('T', ' '), ...rows.get(ts)])];
+  // The byte-order mark tells Excel it's UTF-8, so "°C" and "·" come out right
+  return '\ufeff' + lines.map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
+}
+
+function analysisJson(series, start, end) {
+  return JSON.stringify({
+    exported: localIso(new Date(piNowMs())),
+    window: { start, end: end || 'now' },
+    note: "Times are the Pi's local time. Values are as stored, not smoothed.",
+    fields: series.map(({ f, points }) => ({
+      id: f.id, node: f.node, node_name: nodeInfo(f.node).name, sensor_type: f.type, key: f.key,
+      label: chipLabel(f), unit: downloadUnit(f), readings: points,
+    })),
+  }, null, 1);
+}
+
+function saveFile(text, name, type) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+async function downloadAnalysisData(format) {
+  toggleDownloadMenu(false);
+  const fields = plottedFields().filter(Boolean);
+  if (!fields.length) {
+    showAnalysisStatus('Pick at least one field to download.', 'warn');
+    return;
+  }
+  const start = inputToIso(document.getElementById('range-start').value);
+  const end = liveData ? null : inputToIso(document.getElementById('range-end').value);
+  const btn = document.getElementById('download-btn');
+  btn.disabled = true;
+  showAnalysisStatus('preparing the download...');
+  try {
+    const packets = await fetchForFields(fields, start, end);
+    const series = fields.map(f => {
+      const { xs, ys } = extractPoints(packets[seriesKey(f)] || [], f.key);
+      const values = convertForField(f, ys);
+      return { f, points: xs.map((x, i) => [x.replace(' ', 'T'), values[i]]) };
+    });
+    const count = series.reduce((n, s) => n + s.points.length, 0);
+    if (!count) {
+      showAnalysisStatus('No readings for those fields in this window, so nothing to download.', 'warn');
+      return;
+    }
+    const stamp = iso => (iso || localIso(new Date(piNowMs()))).slice(0, 16).replace(/[-:]/g, '').replace('T', '-');
+    const name = `garden_${stamp(start)}_to_${stamp(end)}.${format}`;
+    if (format === 'csv') saveFile(analysisCsv(series), name, 'text/csv;charset=utf-8');
+    else saveFile(analysisJson(series, start, end), name, 'application/json');
+    showAnalysisStatus(`Downloaded ${count.toLocaleString()} readings from ${series.length} field${series.length > 1 ? 's' : ''} (${name}).`);
+  } catch (e) {
+    console.error('download failed', e);
+    showAnalysisStatus(`download failed: ${e.message}`, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 // One Y axis per unit (or per field, with "Shared axes" off): fields that
 // measure the same thing — two soil moistures, several temperatures — share
 // an axis, so there are fewer axes and their lines are directly comparable.
