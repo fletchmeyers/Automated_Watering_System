@@ -624,6 +624,12 @@ function toggleDownloadMenu(open) {
   const show = open ?? menu.hidden;
   menu.hidden = !show;
   btn.setAttribute('aria-expanded', String(show));
+  if (show) {
+    // It hangs left from the button's right edge; where the row has wrapped
+    // the button to the left of the screen (phones), hang it right instead
+    menu.classList.remove('hang-right');
+    if (menu.getBoundingClientRect().left < 4) menu.classList.add('hang-right');
+  }
 }
 
 document.addEventListener('click', e => {

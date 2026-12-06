@@ -1416,7 +1416,7 @@
   .download-menu {
     position: absolute;
     top: calc(100% + 4px);
-    left: 0;
+    right: 0;
     z-index: 20;
     display: flex;
     flex-direction: column;
@@ -1427,6 +1427,7 @@
     padding: 4px;
     box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
   }
+  .download-menu.hang-right { right: auto; left: 0; }
   .download-menu[hidden] { display: none; }
   .download-menu button {
     display: flex;
