@@ -115,6 +115,16 @@
       <button id="share-axes-btn" class="action-btn" onclick="toggleShareAxes()" type="button" disabled>Shared axes</button>
       <button id="clear-fields-btn" class="action-btn action-red" onclick="clearFields()" type="button" title="Untick every field">Clear</button>
       <button id="refresh-window-btn" class="action-btn action-teal action-icon" onclick="refreshWindow()" type="button" title="Refresh the window: move it up to now and plot it again" aria-label="Refresh the time window">↻</button>
+      <!-- Download: the plotted fields over the window, as CSV or JSON (analysis.js) -->
+      <div class="download-wrap">
+        <button id="download-btn" class="action-btn" onclick="toggleDownloadMenu()" type="button"
+                aria-haspopup="true" aria-expanded="false"
+                title="Download the plotted fields over this window, as the Pi stored them">⤓ Download</button>
+        <div class="download-menu" id="download-menu" hidden>
+          <button type="button" onclick="downloadAnalysisData('csv')">CSV <span>spreadsheets</span></button>
+          <button type="button" onclick="downloadAnalysisData('json')">JSON <span>scripts</span></button>
+        </div>
+      </div>
       <button id="plot-btn" onclick="runAnalysisPlot()" type="button">Plot</button>
     </div>
   </div>
