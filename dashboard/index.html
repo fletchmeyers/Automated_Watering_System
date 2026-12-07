@@ -58,7 +58,14 @@
 <!-- Analysis panel — separate section, its own refresh cadence (none, plot-on-demand) -->
 <div class="card card-wide" id="card-analysis" style="margin-top:16px;">
   <div class="card-header">
-    <span class="card-title">Analysis</span>
+    <div class="analysis-title">
+      <span class="card-title">Analysis</span>
+      <!-- Garden: the Pi's readings. Uploads: files from this device (upload.js). They never mix. -->
+      <div class="analysis-tabs" role="tablist" aria-label="What to analyse">
+        <button type="button" class="analysis-tab active" data-tab="garden" role="tab" aria-selected="true" onclick="setAnalysisTab('garden')">Garden</button>
+        <button type="button" class="analysis-tab" data-tab="uploads" role="tab" aria-selected="false" onclick="setAnalysisTab('uploads')">Uploads</button>
+      </div>
+    </div>
     <div class="analysis-mode-toggle">
       <button id="mode-timeseries-btn" class="mode-btn active" onclick="setAnalysisMode('timeseries')" type="button">Time-series</button>
       <button id="mode-scatter-btn" class="mode-btn" onclick="setAnalysisMode('scatter')" type="button">Scatter</button>
@@ -71,6 +78,20 @@
   </div>
 
   <div id="mode-info" class="mode-info"></div>
+
+  <!-- Uploads tab: add files; a new file's format editor; a file's flight events -->
+  <div id="upload-bar" class="upload-bar" hidden>
+    <label class="action-btn action-teal upload-btn">＋ Upload files
+      <input type="file" id="upload-input" multiple
+             accept=".csv,.tsv,.txt,.dat,.log,.json,.ndjson,.jsonl,text/*,application/json"
+             onchange="onUploadFiles(this.files); this.value = ''">
+    </label>
+    <span class="upload-hint">CSV, text or JSON, read in this browser only (never sent to the Pi) and kept here until removed.
+      Upload a format file alongside to skip the questions.</span>
+    <span class="upload-hint upload-warn" id="upload-storage-note" hidden>This browser isn't keeping uploads (a private window?): they'll be gone after a reload.</span>
+  </div>
+  <div id="upload-setup" class="upload-setup" hidden></div>
+  <div id="upload-events" class="upload-setup upload-events" hidden></div>
 
   <div id="ts-field-picker" class="field-picker"></div>
   <div class="overlay-toggle" id="ts-overlay-toggle">
@@ -111,6 +132,16 @@
       <span>to</span>
       <input type="datetime-local" id="range-end">
     </div>
+    <!-- Uploads: a range in the file's own x (empty = all of it) -->
+    <div class="upload-range" id="upload-range" hidden>
+      <span>from</span>
+      <input id="upload-range-from" placeholder="start" aria-label="From" onchange="runAnalysisPlot()">
+      <span>to</span>
+      <input id="upload-range-to" placeholder="end" aria-label="To" onchange="runAnalysisPlot()">
+      <button type="button" class="preset-btn" onclick="setUploadRange('all')">All</button>
+      <button type="button" class="preset-btn" id="upload-flight-btn" onclick="setUploadRange('flight')" hidden
+              title="From launch to landing on the picked files">Launch → landing</button>
+    </div>
     <div class="plot-actions">
       <button id="share-axes-btn" class="action-btn" onclick="toggleShareAxes()" type="button" disabled>Shared axes</button>
       <button id="clear-fields-btn" class="action-btn action-red" onclick="clearFields()" type="button" title="Untick every field">Clear</button>
@@ -124,6 +155,8 @@
         <div class="download-menu" id="download-menu" hidden>
           <button type="button" onclick="downloadAnalysisData('csv')">CSV <span>spreadsheets</span></button>
           <button type="button" onclick="downloadAnalysisData('json')">JSON <span>scripts</span></button>
+          <button type="button" id="download-format-btn" onclick="toggleDownloadMenu(false); downloadPlottedFormats()" hidden
+                  title="How these files are read, to upload with later files">Format file <span>reuse settings</span></button>
         </div>
       </div>
     </div>
@@ -143,7 +176,11 @@
 <script src="dashboard.js"></script>
 <script src="weather.js"></script>
 <script src="analysis.js"></script>
+<script src="upload.js"></script>
 <script>
+// Uploaded files don't need the Pi: they're back as soon as the page loads
+initUploads();
+
 // ── Boot ─────────────────────────────────────────────────────────────────────
 
 // Node names and colors come from the Pi (/api/nodes); everything else waits for them

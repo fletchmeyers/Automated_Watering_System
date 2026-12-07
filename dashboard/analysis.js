@@ -73,7 +73,10 @@ let chosenFieldColors = (function () {
 let pickedColors = new Map();   // field id -> color, for the picked fields
 
 // For a field picked in a dropdown (scatter, day/day) rather than a chip.
-function baseFieldColor(f) { return FIELD_COLORS[(f.def + f.node * 3) % FIELD_COLORS.length]; }
+function baseFieldColor(f) {
+  if (f.upload) return FIELD_COLORS[f.def % FIELD_COLORS.length];
+  return FIELD_COLORS[(f.def + f.node * 3) % FIELD_COLORS.length];
+}
 
 function fieldColor(f) { return pickedColors.get(f.id) || chosenFieldColors[f.id] || baseFieldColor(f); }
 
@@ -108,6 +111,7 @@ function setFieldColor(id, color) {
 
 function clearFields() {
   tsSelectedFields.clear();
+  if (analysisTab === 'uploads') saveUploadSelection();
   document.querySelectorAll('.field-chip').forEach(chip => {
     chip.classList.remove('checked');
     const box = chip.querySelector('input[type="checkbox"]');
@@ -127,12 +131,14 @@ function isTempField(f) { return f.key === 'tmp'; }
 // explicit for temperature fields so a plot never shows a bare number that
 // could be either °C or °F depending on what was clicked when it was drawn.
 function chipLabel(f) {
+  if (f.upload && !isTempField(f)) return f.unit ? `${f.label} (${f.unit})` : f.label;
   return isTempField(f) ? `${f.label} (${useFahrenheit ? '°F' : '°C'})` : f.label;
 }
 
 // Everywhere outside the per-node checkbox rows (dropdowns, axes, legends)
 // the node has to be in the label itself.
 function fieldLabel(f) {
+  if (f.upload) return `${chipLabel(f)} · ${(uploadFieldSet(f) || { short: '?' }).short}`;
   return `${chipLabel(f)} · ${nodeInfo(f.node).short}`;
 }
 
@@ -169,6 +175,7 @@ async function fetchAvailableFields() {
 }
 
 function visibleAnalysisFields() {
+  if (analysisTab === 'uploads') return uploadFields();
   const nodes = availableFieldKeys
     ? knownNodeIds([...availableFieldKeys].map(k => k.split('.')[0]))
     : knownNodeIds();
@@ -236,6 +243,8 @@ function renderModeInfo(mode) {
 }
 
 let analysisMode = 'timeseries';
+// Garden (the Pi's readings) or Uploads (files from this device: upload.js)
+let analysisTab = 'garden';
 // Default selection chosen for the exact soil s0/s2 gap this panel exists to help chase.
 const tsSelectedFields = new Set(['1.s0.m', '1.s2.m']);
 
@@ -319,7 +328,9 @@ function movingAverage(ys, window) {
 }
 
 function toggleField(id, checked) {
+  if (checked && analysisTab === 'uploads') uploadBeforeToggle(id);
   if (checked) tsSelectedFields.add(id); else tsSelectedFields.delete(id);
+  if (analysisTab === 'uploads') saveUploadSelection();
   const chip = document.querySelector(`.field-chip[data-field="${id}"]`);
   if (chip) chip.classList.toggle('checked', checked);
   assignCheckedColors();
@@ -327,6 +338,7 @@ function toggleField(id, checked) {
 }
 
 function buildFieldPicker() {
+  if (analysisTab === 'uploads') return buildUploadPicker();
   const fields = visibleAnalysisFields();
   analysisFields = fields;
   // A field that was checked (e.g. from a saved default) but turns out to have
@@ -450,7 +462,7 @@ function plottedFields() {
 
 let liveUpdating = false;
 async function onLivePackets(packets) {
-  if (!liveData || liveUpdating || !packets.length) return;
+  if (!liveData || liveUpdating || !packets.length || analysisTab !== 'garden') return;
   const plotted = new Set(plottedFields().filter(Boolean).map(seriesKey));
   if (!packets.some(p => plotted.has(`${p.n}.${p.t}`))) return;
   liveUpdating = true;
@@ -496,13 +508,14 @@ async function fetchSeries(sensorType, start, end, nodeId) {
 
 // One fetch per distinct (node, sensor_type), shared by every field that
 // needs it (e.g. s0.m and s0.tmp on the same node come from one request).
-function seriesKey(f) { return `${f.node}.${f.type}`; }
+function seriesKey(f) { return f.upload ? f.id : `${f.node}.${f.type}`; }
 
 // Each series fetched for a window ending now, kept so a live update only
 // asks for readings newer than its last one: { start, packets }.
 const liveSeries = new Map();
 
 async function fetchForFields(fields, start, end) {
+  if (analysisTab === 'uploads') return uploadPackets(fields, start, end);
   const packets = {};
   const needed = [...new Map(fields.map(f => [seriesKey(f), f])).values()];
   await Promise.all(needed.map(async f => {
@@ -523,6 +536,7 @@ async function fetchForFields(fields, start, end) {
 }
 
 function extractPoints(packets, key) {
+  if (packets && packets.uploaded) return { xs: packets.xs, ys: packets.ys };   // an uploaded file's, already apart
   // packets already ts-ascending, courtesy of /api/data's ORDER BY ts ASC.
   const xs = [], ys = [];
   for (const p of packets) {
@@ -579,8 +593,12 @@ function showAnalysisStatus(msg, level = false) {
 
 async function runAnalysisPlot() {
   const btn = document.getElementById('plot-btn');
-  const start = inputToIso(document.getElementById('range-start').value);
-  const end   = liveData ? null : inputToIso(document.getElementById('range-end').value);   // live: up to now
+  const uploads = analysisTab === 'uploads';
+  // Uploads: the range boxes, in the file's own x (empty = all of it)
+  const [start, end] = uploads ? uploadRange()
+    : [inputToIso(document.getElementById('range-start').value),
+       liveData ? null : inputToIso(document.getElementById('range-end').value)];   // live: up to now
+  if (uploads) uploadView = null;
 
   btn.disabled = true;
   if (!fetchIncrementally) showAnalysisStatus('loading...');   // a live update shouldn't flicker
@@ -658,7 +676,8 @@ function analysisCsv(series) {
       rows.get(ts)[i] = v;
     }
   });
-  const head = ['time (Pi)', ...series.map(({ f }) => fieldLabel(f))];
+  // The Pi's offset from UTC in the heading, so the file uploads again at the right moment
+  const head = [`time (Pi, ${piUtcOffsetLabel()})`, ...series.map(({ f }) => fieldLabel(f))];
   const lines = [head, ...[...rows.keys()].sort().map(ts => [ts.replace('T', ' '), ...rows.get(ts)])];
   // The byte-order mark tells Excel it's UTF-8, so "°C" and "·" come out right
   return '\ufeff' + lines.map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
@@ -668,6 +687,7 @@ function analysisJson(series, start, end) {
   return JSON.stringify({
     exported: localIso(new Date(piNowMs())),
     window: { start, end: end || 'now' },
+    utc_offset: piUtcOffsetLabel(),
     note: "Times are the Pi's local time. Values are as stored, not smoothed.",
     fields: series.map(({ f, points }) => ({
       id: f.id, node: f.node, node_name: nodeInfo(f.node).name, sensor_type: f.type, key: f.key,
@@ -689,6 +709,7 @@ function saveFile(text, name, type) {
 
 async function downloadAnalysisData(format) {
   toggleDownloadMenu(false);
+  if (analysisTab === 'uploads') return downloadUploadData(format);
   const fields = plottedFields().filter(Boolean);
   if (!fields.length) {
     showAnalysisStatus('Pick at least one field to download.', 'warn');
@@ -751,6 +772,7 @@ const UNIT_TITLES = {
   soc: 'Charge (%)', v: 'Voltage (V)', ma: 'Current (mA)', mw: 'Power (mW)',
 };
 function unitTitle(key) {
+  if (key.startsWith('u:')) return key.startsWith('u:#') ? '' : key.slice(2);   // an uploaded field's unit
   return key === 'tmp' ? `Temperature (${useFahrenheit ? '°F' : '°C'})` : (UNIT_TITLES[key] || key);
 }
 
@@ -806,8 +828,11 @@ function drawMultiAxis() {
       if (/^[xy]axis\d*$/.test(name)) layout[name] = { ...layout[name], fixedrange: true };
     }
   }
+  // Uploads: thin long lines for drawing, its x axis, flight events
+  if (analysisTab === 'uploads') uploadDecorate(colored, layout);
   return Plotly.react('analysis-plot', colored, layout,
-                      { responsive: true, displaylogo: false, displayModeBar: !compact });
+                      { responsive: true, displaylogo: false, displayModeBar: !compact })
+    .then(gd => { if (analysisTab === 'uploads') uploadAfterDraw(gd); return gd; });
 }
 
 function toggleShareAxes() {
@@ -969,10 +994,13 @@ async function plotScatter(start, end) {
   const xField = fieldById(document.getElementById('scatter-x-select').value);
   const yField = fieldById(document.getElementById('scatter-y-select').value);
 
-  const [xPackets, yPackets] = await Promise.all([
-    fetchSeries(xField.type, start, end, xField.node),
-    fetchSeries(yField.type, start, end, yField.node),
-  ]);
+  if (!xField || !yField) {
+    showAnalysisStatus('pick an X and a Y field above', true);
+    Plotly.purge('analysis-plot');
+    return;
+  }
+  const bySeries = await fetchForFields([xField, yField], start, end);
+  const xPackets = bySeries[seriesKey(xField)], yPackets = bySeries[seriesKey(yField)];
 
   const { xs: xTs, ys: xValsRaw } = extractPoints(xPackets, xField.key);
   const { xs: yTs, ys: yValsRaw } = extractPoints(yPackets, yField.key);
@@ -987,8 +1015,11 @@ async function plotScatter(start, end) {
   }
 
   showAnalysisStatus('');
+  // A long upload: every nth pair is plenty to see the shape, and quick to draw
+  const every = analysisTab === 'uploads' ? Math.ceil(pairedX.length / 20000) : 1;
   Plotly.newPlot('analysis-plot', [{
-    x: pairedX, y: pairedY,
+    x: every > 1 ? pairedX.filter((_, i) => i % every === 0) : pairedX,
+    y: every > 1 ? pairedY.filter((_, i) => i % every === 0) : pairedY,
     type: 'scatter', mode: 'markers',
     marker: { color: '#39d0c4', size: 6, opacity: 0.7 },
   }], {
@@ -1198,16 +1229,18 @@ async function plotTrend(start, end) {
     // Fit runs on the already-unit-converted ys, so for a temp field in °F
     // mode the slope comes out directly in °F/day — no separate conversion
     // of the fit result needed.
-    const slopePerDay = fit.slope * 86400000; // ms -> day, easier to read than a per-ms number
+    const per = analysisTab === 'uploads' ? uploadRatePer() : { per: 86400000, label: 'day' };
+    const slopePerDay = fit.slope * per.per; // ms -> day, easier to read than a per-ms number
     const p0 = fit.intercept + fit.slope * fit.xMinMs;
     const p1 = fit.intercept + fit.slope * fit.xMaxMs;
     const sign = slopePerDay >= 0 ? '+' : '';
+    const asX = v => (typeof xs[0] === 'number' ? v : msToLocalTsString(v));   // an upload's x may be plain numbers
 
     traces.push({
-      x: [msToLocalTsString(fit.xMinMs), msToLocalTsString(fit.xMaxMs)],
+      x: [asX(fit.xMinMs), asX(fit.xMaxMs)],
       y: [p0, p1],
       type: 'scatter', mode: 'lines',
-      name: `${fieldLabel(f)} (${sign}${slopePerDay.toFixed(3)}/day, R²=${fit.r2.toFixed(2)})`,
+      name: `${fieldLabel(f)} (${sign}${Math.abs(slopePerDay) < 0.001 && slopePerDay ? slopePerDay.toExponential(2) : slopePerDay.toFixed(3)}/${per.label}, R²=${fit.r2.toFixed(2)})`,
       line: { color, width: 2.5 },
       yaxis,
     });
@@ -1222,13 +1255,14 @@ async function plotTrend(start, end) {
 // of how far apart consecutive readings actually were, so a gap in polling
 // doesn't masquerade as a slow rate. Output is one point shorter than the
 // input (no rate defined before the first reading).
-function computeRateOfChange(xs, ys) {
+function computeRateOfChange(xs, ys, per = 60000) {
   const outX = [], outY = [];
+  const t = x => (typeof x === 'number' ? x : new Date(x).getTime());   // an upload's x may be plain numbers
   for (let i = 1; i < xs.length; i++) {
-    const dtMs = new Date(xs[i]).getTime() - new Date(xs[i - 1]).getTime();
+    const dtMs = t(xs[i]) - t(xs[i - 1]);
     if (dtMs <= 0) continue; // guard against a duplicate or out-of-order timestamp
     outX.push(xs[i]);
-    outY.push((ys[i] - ys[i - 1]) / (dtMs / 60000));
+    outY.push((ys[i] - ys[i - 1]) / (dtMs / per));
   }
   return { xs: outX, ys: outY };
 }
@@ -1245,12 +1279,13 @@ async function plotRateOfChange(start, end) {
 
   const traces = [];
   let anyPoints = false;
+  const rate = analysisTab === 'uploads' ? uploadRatePer() : { per: 60000, label: 'min' };
 
   const groups = axisGroups(fields);
   fields.forEach((f, i) => {
     const { xs, ys: rawYs } = extractPoints(packetsBySeries[seriesKey(f)], f.key);
     const ys = convertForField(f, rawYs);
-    const { xs: rxs, ys: rys } = computeRateOfChange(xs, ys);
+    const { xs: rxs, ys: rys } = computeRateOfChange(xs, ys, rate.per);
     if (rxs.length) anyPoints = true;
 
     traces.push({
@@ -1266,7 +1301,7 @@ async function plotRateOfChange(start, end) {
 
   // titleFn appends the unit so an axis reading "Soil 2 · Moisture (Δ/min)"
   // doesn't get mistaken for the raw-value axis it's derived from.
-  plotMultiAxis(traces, groups, g => `${defaultAxisTitle(g)} (Δ/min)`);
+  plotMultiAxis(traces, groups, g => `${defaultAxisTitle(g)} (Δ/${rate.label})`);
 }
 
 // Standard Pearson correlation coefficient. Returns null rather than NaN

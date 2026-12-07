@@ -925,6 +925,115 @@ awake (not in its overnight sleep), since standby disconnects its USB.
 
 ---
 
+## Plotting your own files (the dashboard's Uploads tab)
+
+The dashboard's Analysis card has two tabs. **Garden** plots the Pi's
+readings. **Uploads** plots files from your own device, such as a rocket's
+flight log. The two tabs never mix: each keeps its own ticked fields, and
+switching swaps them. The modes work on both (Time-series, Scatter, Trend,
+Rate of change, Correlation; Day/day and Data gaps are Garden-only), and so
+do the shared axes, the colours, smoothing and Download.
+
+**Upload files** reads CSV, text (separated by spaces, tabs, semicolons or
+`|`) and JSON (a list of records, columns of lists, or one JSON object per
+line). The files stay on your device: they're read in the browser, never
+sent to the Pi, and kept in the browser's own storage (IndexedDB) until
+you remove them, so they're still there after a reload. That storage
+belongs to one browser on one device. A private window doesn't keep them,
+and the tab says so.
+
+Each file gets its own row in the field picker, tinted in its own colour
+the way a node is. The dot beside the name changes the colour. Its buttons:
+
+- **⚑ Events**: the flight events marked on the plot (see below).
+- **✎ Format**: how the file is read (the same editor as when it was added).
+- **✕**: removes the file from this browser.
+
+### How a file is read: its format
+
+When a file arrives, the page guesses how to read it and shows the guess
+with a preview plot to check:
+
+- **The layout.** The separator; which line is the header (notes above it
+  are skipped, and a line of units under it is used); and whether values in
+  brackets, like `(0.01 0.02 9.81)` from a 3-axis sensor, are split into a
+  column each (named `.x`, `.y`, `.z`).
+- **Each column's use.** A value to plot, the x axis, flight states, or
+  skip. Plotted columns also get a label and a unit. A unit in the header,
+  like `alt (m)`, is read automatically. The unit decides which fields share
+  a y axis, and a °C or °F column follows the page's °C/°F switch.
+- **What the x axis holds:**
+  - time since a start, in s, ms, µs, min or h (shown in seconds, starting
+    at 0 if ticked)
+  - dates and times, with the time zone they were written in (your own by
+    default; a time that names its zone, like `Z` or `+02:00`, keeps it).
+    The plot shows your device's time.
+  - Unix time
+  - a plain count
+  - no x column at all, which plots against row numbers
+- **When the time goes back to the start** partway through: either
+  separate runs (several flights in one file, each its own row) or one run
+  with the time counting on (a logger that restarted mid-flight).
+
+Rows with gaps plot what's there, the same as the garden's readings, and a
+short last line is read as far as it goes.
+
+The page remembers each format and reads the next file with the same
+columns without asking. **⤓ Format file** (in the editor, or Download →
+Format file) saves the format as a small `.format.json`. Upload it together
+with data files laid out the same way, on any device, to skip the questions.
+
+Only fields against the same kind of x axis can be plotted together (dates,
+time since a start, or rows). Ticking one of another kind unticks the
+others and says why. Fields measured in time since a start line up at 0,
+which overlays two flights.
+
+### Flight events
+
+**Mark flight events** puts launch, 2nd stage ignition, apogee, chute
+deployment (drogue and main when the file says which) and landing on the
+plot:
+
+- **From the file**, when it has a flight-state column (`BOOST`, `APOGEE`,
+  `DROGUE_DESCENT`, `LANDED`...) or 0/1 columns named for events. These are
+  drawn as dotted lines at the moment each state starts.
+- **Estimated**, otherwise, from an altitude column (plus acceleration when
+  there is one, which finds motor burns and a chute's jolt). These are
+  drawn as shaded bands: the moment is somewhere inside the band.
+
+⚑ Events lists them to correct:
+
+- rename an event, or change when it happens (a "to" value makes a band)
+- remove one, or remove them all
+- add one by value, or by clicking a point on the plot
+- **Find automatically** to go back to the estimates
+
+Edits are kept with the file. The **from / to** boxes limit the plot (and
+Download) to part of the x axis. **All** clears them, and **Launch →
+landing** fits the picked files' flights.
+
+### Drawing long files
+
+A flight log can hold hundreds of thousands of readings. A line longer
+than 6,000 points is thinned for drawing only: each stretch keeps its
+highest and lowest reading, so peaks survive. Zooming in redraws the
+visible stretch at full detail. Smoothing, trends, rates, correlation and
+downloads always use every reading.
+
+### Downloads
+
+With the Uploads tab showing, **Download** saves the plotted fields over the
+from/to range:
+
+- **CSV**: its first line is a note holding the format (and a single file's
+  edited events), so the CSV uploads again with no questions.
+- **JSON**: the readings, plus the events.
+- **Format file**: the format alone.
+
+A Garden download's time heading names the Pi's offset from UTC (`time (Pi,
+UTC-05:00)`), so a garden download uploads at the right moment in any time
+zone.
+
 ## Disaster recovery
 
 Do these **now**, while a card is known-good — not after the next failure.
