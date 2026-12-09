@@ -947,6 +947,9 @@ the way a node is. The dot beside the name changes the colour. Its buttons:
 
 - **⚑ Events**: the flight events marked on the plot (see below).
 - **✎ Format**: how the file is read (the same editor as when it was added).
+- **⤓ CSV**: saves the file (or run) as a clean CSV, every column as read
+  here. A serial-monitor log saved as `.txt` comes out without its
+  messages, prompts and garbled lines.
 - **✕**: removes the file from this browser.
 
 ### How a file is read: its format
@@ -954,10 +957,24 @@ the way a node is. The dot beside the name changes the colour. Its buttons:
 When a file arrives, the page guesses how to read it and shows the guess
 with a preview plot to check:
 
-- **The layout.** The separator; which line is the header (notes above it
-  are skipped, and a line of units under it is used); and whether values in
-  brackets, like `(0.01 0.02 9.81)` from a 3-axis sensor, are split into a
-  column each (named `.x`, `.y`, `.z`).
+- **The layout.** Either one line of values per reading, or a reading
+  spread over lines of `Name: value unit` (`bmp: Altitude: 309.1 meters
+  Temperature: 45.1C,` then `Latitude: 40.76 degrees,` and so on, a blank
+  line between readings). For one line per reading: the separator; which
+  line is the header (notes above it are skipped, a line of units under it
+  is used, and a leading word like `HEADER,` is dropped); and whether values
+  in brackets, like `(0.01 0.02 9.81)` from a 3-axis sensor, are split into
+  a column each (named `.x`, `.y`, `.z`).
+- **Which lines are readings.** A log saved from a serial monitor holds
+  much more than readings: start-up messages, prompts, a countdown, a
+  traceback. Lines that don't fit the usual reading are skipped (the
+  editor counts them and greys them out). When the readings all start the
+  same way, like `[Radio] Received:`, only lines starting that way are read
+  (the **Only lines starting** box, found by itself). Lines garbled by two
+  prints running together are skipped rather than misread.
+- **The no-reading value.** A value the logger writes when it has nothing,
+  like `-666.0` while the GPS has no fix, becomes a gap. -666, -999 and
+  -9999 are spotted by themselves; the box takes any other.
 - **Each column's use.** A value to plot, the x axis, flight states, or
   skip. Plotted columns also get a label and a unit. A unit in the header,
   like `alt (m)`, is read automatically. The unit decides which fields share
@@ -978,6 +995,16 @@ with a preview plot to check:
 Rows with gaps plot what's there, the same as the garden's readings, and a
 short last line is read as far as it goes.
 
+**Before the data.** A `Launch!` line in the log is marked on the plot as
+**Launch command**, at the reading after it, so the readings from before
+launch stay on the plot (nothing is cut off or re-zeroed at launch). A
+one-off reading before the data that doesn't fit the usual line, such as
+the base station's data preview (`[Radio] Received: 305.997, 40.7646,
+-80.2692`), is shown in the editor, where you say which column each of its
+values is. Its time isn't in the file, so it's drawn as a ◇ one step
+before the first reading. Values that match a column's first reading
+(latitude, longitude) are matched by themselves.
+
 The page remembers each format and reads the next file with the same
 columns without asking. **⤓ Format file** (in the editor, or Download →
 Format file) saves the format as a small `.format.json`. Upload it together
@@ -994,12 +1021,19 @@ which overlays two flights.
 deployment (drogue and main when the file says which) and landing on the
 plot:
 
-- **From the file**, when it has a flight-state column (`BOOST`, `APOGEE`,
-  `DROGUE_DESCENT`, `LANDED`...) or 0/1 columns named for events. These are
-  drawn as dotted lines at the moment each state starts.
+- **From the file**, when it has a flight-state column (`BOOSTER`,
+  `S2_IGNITION`, `APOGEE`, `RECOVERY`, `LANDED`...) or 0/1 columns named for
+  events. These are drawn as dotted lines at the moment each state starts.
+  States with no usual event name keep their own (`MOTOR_BURNOUT` is
+  "Motor burnout"); pad states (`ON_PAD`) aren't events; and a state seen
+  once that's another with letters missing (`MOTR_UROT`) is taken as radio
+  noise and left out.
 - **Estimated**, otherwise, from an altitude column (plus acceleration when
-  there is one, which finds motor burns and a chute's jolt). These are
-  drawn as shaded bands: the moment is somewhere inside the band.
+  there is one, which finds motor burns and a chute's jolt between apogee
+  and landing). With several altitude columns, the one that climbs most is
+  used (a barometer's, not a GPS's), and the ground is the readings before
+  the launch command when the log has one. These are drawn as shaded
+  bands: the moment is somewhere inside the band.
 
 ⚑ Events lists them to correct:
 

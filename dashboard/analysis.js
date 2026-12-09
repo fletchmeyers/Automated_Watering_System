@@ -983,6 +983,12 @@ async function plotTimeSeries(start, end) {
         showlegend: true,
       });
     }
+
+    // An uploaded file's reading from before its data (a rocket's "data preview")
+    if (f.upload) {
+      const preview = uploadPreviewTrace(f, yaxis, color);
+      if (preview) traces.push(preview);
+    }
   });
 
   showAnalysisStatus(anyPoints ? '' : 'no data in that range for the selected field(s)', true);

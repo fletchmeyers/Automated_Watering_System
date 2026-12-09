@@ -133,8 +133,43 @@ function modeOf(values) {
   return best;
 }
 
+// A line's numbers when it's split at commas, spaces and the like
+function looseNumbers(line) {
+  const toks = String(line).trim().split(/[\s,;|]+/).filter(Boolean);
+  return { toks: toks.length, nums: toks.map(t => parseNum(t)).filter(v => !Number.isNaN(v)) };
+}
+function numericLine(line, min = 2) {
+  const { toks, nums } = looseNumbers(line);
+  return nums.length >= min && nums.length >= toks * 0.5;
+}
+
+// Logs often put the same words before each reading: "[Radio] Received: 82 392.6 ..."
+function linePrefix(line) {
+  const words = line.trim().split(/\s+/);
+  const out = [];
+  for (const w of words) { if (/^[-+]?\.?\d/.test(w)) break; out.push(w); }
+  return out.length < words.length ? out.join(' ') : '';
+}
+function detectPrefix(lines) {
+  const counts = new Map();
+  let total = 0;
+  for (const l of lines) {
+    if (!l.trim() || isCommentLine(l) || looseNumbers(l).nums.length < 3) continue;
+    total++;
+    const p = linePrefix(l);
+    if (p) counts.set(p, (counts.get(p) || 0) + 1);
+  }
+  let best = '', n = 0;
+  for (const [p, c] of counts) if (c > n) { best = p; n = c; }
+  return n >= 3 && n >= total * 0.6 && best.length <= 40 && /[:\]>]$/.test(best) ? best : '';
+}
+
+// A line from the log that says the launch command went out
+const MARKER_RE = /^\s*(launch|lift-?off)!\s*$/i;
+
 function detectDelimiter(lines) {
-  const sample = lines.filter(l => l.trim() && !isCommentLine(l)).slice(0, 80);
+  let sample = lines.filter(l => l != null && l.trim() && !isCommentLine(l) && numericLine(l)).slice(0, 80);
+  if (sample.length < 3) sample = lines.filter(l => l != null && l.trim() && !isCommentLine(l)).slice(0, 80);
   let best = ' ', bestScore = -Infinity;
   for (const { value } of DELIMITERS) {
     const counts = sample.map(l => splitTokens(l, value).length);
@@ -170,8 +205,148 @@ function mergeDateTokens(tokens) {
   return out;
 }
 
+// ── Labelled lines: a reading spread over lines of "Name: value unit" ────────
+//     bmp: Altitude: 309.17 meters Temperature: 45.1269C,
+//     imu: Acceleration: X:-9.84, Y: 1.33, Z: -0.29 m/s^2,
+//     Latitude: 40.7641 degrees,
+
+const LABEL_UNITS = {
+  m: 'm', meter: 'm', meters: 'm', metre: 'm', metres: 'm', ft: 'ft', feet: 'ft', km: 'km',
+  kph: 'km/h', 'km/h': 'km/h', mph: 'mph', 'm/s': 'm/s', 'ft/s': 'ft/s',
+  'm/s^2': 'm/s²', 'm/s2': 'm/s²', 'm/s²': 'm/s²', g: 'g',
+  deg: '°', degree: '°', degrees: '°', '°': '°', rad: 'rad', radians: 'rad', 'rad/s': 'rad/s', 'radians/s': 'rad/s',
+  'deg/s': 'deg/s', 'degrees/s': 'deg/s', dps: 'deg/s',
+  c: '°C', '°c': '°C', f: '°F', '°f': '°F', pa: 'Pa', hpa: 'hPa', kpa: 'kPa', psi: 'psi',
+  v: 'V', mv: 'mV', a: 'A', ma: 'mA', w: 'W', '%': '%', s: 's', ms: 'ms', ut: 'uT', lux: 'lux',
+};
+function normUnit(u) {
+  const k = String(u || '').toLowerCase();
+  return Object.prototype.hasOwnProperty.call(LABEL_UNITS, k) ? LABEL_UNITS[k] : null;
+}
+const LEAD_NUM_RE = /^([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)(.*)$/;
+const NUM_G_RE = /[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/g;
+
+// The "Name: value" pairs on a line, and how many numbers have no name
+function labelledPairs(line) {
+  const toks = line.match(/[^\s:,]+|[:,]/g) || [];
+  const pairs = [], ctx = [];
+  let words = [], last = null, loose = 0;
+  const unitAfter = () => {   // words after a value, up to a comma or the end: its unit
+    if (last && words.length && !last.unit) { const u = words.join(' '); last.unit = normUnit(u) ?? u; }
+  };
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i];
+    if (t === ',') { unitAfter(); words = []; last = null; continue; }
+    if (t !== ':') { if (NUM_RE.test(t)) loose++; words.push(t); continue; }
+    // The last value's unit can come before this name: "309 meters Temperature: 45C"
+    if (last && words.length > 1 && normUnit(words[0]) != null) { if (!last.unit) last.unit = normUnit(words[0]); words.shift(); }
+    let label = words.join(' ').replace(/^#\s*/, '# ');
+    words = [];
+    last = null;
+    if (!/[A-Za-z]/.test(label)) continue;
+    const m = LEAD_NUM_RE.exec(toks[i + 1] || '');
+    if (!m || (m[2] && !/^[A-Za-z°%µ/^²³]{1,8}$/.test(m[2]))) { ctx.push(label); continue; }   // a heading: "bmp:", "imu:"
+    const parts = label.split(' ');
+    if (parts.length > 1 && /^[A-Z]$/.test(parts[parts.length - 1])) {   // "Gyro X:" then "Y:", "Z:"
+      ctx.push(parts.slice(0, -1).join(' '));
+      label = parts[parts.length - 1];
+    }
+    last = { key: [...ctx, label].join(' '), group: ctx.join(' '), value: Number(m[1]), unit: m[2] ? (normUnit(m[2]) ?? m[2]) : '' };
+    pairs.push(last);
+    i++;
+  }
+  unitAfter();
+  // One unit after a group of values: "X: 1, Y: 2, Z: 3 m/s^2"
+  for (let k = pairs.length - 2; k >= 0; k--) {
+    if (!pairs[k].unit && pairs[k].group && pairs[k + 1].group === pairs[k].group) pairs[k].unit = pairs[k + 1].unit;
+  }
+  return { pairs, loose };
+}
+
+function guessLayoutKind(lines) {
+  let labelled = 0, table = 0;
+  for (let i = 0; i < Math.min(lines.length, 20000); i++) {
+    const l = lines[i];
+    if (!l.trim()) continue;
+    const p = labelledPairs(l);
+    if (p.pairs.length && !p.loose) labelled++;
+    else if (looseNumbers(l).nums.length >= 3) table++;
+  }
+  return labelled >= 20 && labelled > table * 2 ? 'labelled' : 'table';
+}
+
+// Each reading is the lines from one blank line to the next (or until a name
+// comes round again). Lines whose shape turns up only now and then (two
+// prints run together, a line cut short) are skipped rather than misread.
+function readLabelledTable(lay) {
+  const { lines } = lay;
+  const parsed = new Array(lines.length), shapes = new Array(lines.length), counts = new Map();
+  lines.forEach((l, i) => {
+    if (!l.trim()) return;
+    const p = labelledPairs(l);
+    if (!p.pairs.length || p.loose) return;
+    parsed[i] = p;
+    shapes[i] = l.trim().replace(NUM_G_RE, '#');
+    counts.set(shapes[i], (counts.get(shapes[i]) || 0) + 1);
+  });
+  let top = 0;
+  for (const c of counts.values()) top = Math.max(top, c);
+  const often = Math.max(3, top * 0.05);
+  const status = new Uint8Array(lines.length);
+  const records = [], recLines = [], marks = [];
+  let cur = null, curLine = -1, skipped = 0;
+  const close = () => { if (cur && cur.size) { records.push(cur); recLines.push(curLine); } cur = null; };
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].trim()) { close(); continue; }
+    const p = parsed[i];
+    if (!p || counts.get(shapes[i]) < often) {
+      if (MARKER_RE.test(lines[i])) { marks.push({ rec: records.length + (cur && cur.size ? 1 : 0), line: i + 1 }); status[i] = 2; }
+      else skipped++;
+      continue;
+    }
+    for (const pr of p.pairs) {
+      if (cur && cur.has(pr.key)) close();
+      if (!cur) { cur = new Map(); curLine = i; }
+      cur.set(pr.key, pr);
+    }
+    status[i] = 1;
+  }
+  close();
+  // Names in at least a fifth of the readings, and readings with a fair share of them
+  const seen = new Map();
+  for (const r of records) {
+    for (const [k, pr] of r) {
+      const s = seen.get(k) || { n: 0, unit: '' };
+      s.n++;
+      if (!s.unit && pr.unit) s.unit = pr.unit;
+      seen.set(k, s);
+    }
+  }
+  const keys = [...seen].filter(([, s]) => s.n >= records.length * 0.2).map(([k]) => k);
+  const keep = records.map(r => keys.filter(k => r.has(k)).length >= Math.max(1, keys.length * 0.25));
+  const rowOf = [];
+  let kept = 0;
+  records.forEach((r, j) => { rowOf[j] = kept; if (keep[j]) kept++; });
+  rowOf[records.length] = kept;
+  const names = keys.map(k => (seen.get(k).unit ? `${k} (${seen.get(k).unit})` : k));
+  const raw = names.map(() => []), lineNos = [];
+  records.forEach((r, j) => {
+    if (!keep[j]) return;
+    keys.forEach((k, c) => raw[c].push(r.has(k) ? r.get(k).value : ''));
+    lineNos.push(recLines[j] + 1);
+  });
+  const firstData = status.indexOf(1);
+  Object.assign(lay, { headerIdx: -1, unitsIdx: -1, dataStart: firstData < 0 ? lines.length : firstData, names, status, prefix: '' });
+  return {
+    source: 'text', layout: lay, oddRows: 0, skippedLines: skipped, lineNos, extras: [],
+    markers: marks.map(m => ({ row: rowOf[Math.min(m.rec, records.length)], name: 'Launch command', line: m.line })),
+    ...typedColumns(names, raw, false),
+  };
+}
+
 // How a text file is laid out: separator, header, where the data starts,
-// and its columns (bracketed groups split into one column each).
+// and its columns (bracketed groups split into one column each). With a
+// line prefix, only lines starting with it count, and without it.
 function layoutText(text, fmt) {
   const lines = text.split(/\r\n|\n|\r/);
   let embedded = null;
@@ -179,12 +354,17 @@ function layoutText(text, fmt) {
     const m = FORMAT_LINE_RE.exec(l);
     if (m) { try { embedded = JSON.parse(m[1]); } catch (e) { /* not ours after all */ } }
   }
-  const delimiter = fmt.delimiter && fmt.delimiter !== 'auto' ? fmt.delimiter : detectDelimiter(lines);
+  const kind = fmt.layout === 'labelled' || fmt.layout === 'table' ? fmt.layout : guessLayoutKind(lines);
+  if (kind === 'labelled') return { kind, lines, embedded, delimiter: null, decimalComma: false, groupSizes: [], names: [] };
+  const prefix = fmt.prefix != null && fmt.prefix !== 'auto' ? String(fmt.prefix).trim() : detectPrefix(lines);
+  const bodies = prefix ? lines.map(l => { const t = l.trimStart(); return t.startsWith(prefix) ? t.slice(prefix.length) : null; }) : lines;
+  const delimiter = fmt.delimiter && fmt.delimiter !== 'auto' ? fmt.delimiter : detectDelimiter(bodies);
   const dc = !!fmt.decimalComma && delimiter !== ',';
-  const data = i => isDataLine(lines[i], delimiter, dc);
+  const usable = i => bodies[i] != null && bodies[i].trim() && !isCommentLine(bodies[i]);
+  const data = i => bodies[i] != null && isDataLine(bodies[i], delimiter, dc);
   const nextData = (from, n) => {
     const found = [];
-    for (let i = from; i < lines.length && found.length < n; i++) if (lines[i].trim() && !isCommentLine(lines[i])) found.push(i);
+    for (let i = from; i < lines.length && found.length < n; i++) if (usable(i)) found.push(i);
     return found;
   };
 
@@ -196,17 +376,20 @@ function layoutText(text, fmt) {
     if (next.every(data)) dataStart = i;
   }
 
+  // The header: the line above the data, on this layout's lines (the prefix taken off)
+  const at = i => (bodies[i] != null ? bodies[i] : lines[i]);
   let headerIdx = -1, unitsIdx = -1;
-  if (fmt.headerLine === 'auto' || fmt.headerLine == null) {
+  const autoHeader = fmt.headerLine === 'auto' || fmt.headerLine == null;
+  if (autoHeader) {
     let j = dataStart - 1;
-    while (j >= 0 && !lines[j].trim()) j--;
-    if (j >= 0 && !FORMAT_LINE_RE.test(lines[j])) {
-      const unitish = splitTokens(stripComment(lines[j]), delimiter)
+    while (j >= 0 && (bodies[j] == null || !bodies[j].trim())) j--;
+    if (j >= 0 && !FORMAT_LINE_RE.test(bodies[j])) {
+      const unitish = splitTokens(stripComment(bodies[j]), delimiter)
         .every(t => /^[[(]?[a-zA-Z°%µ/²³*^·.\-0-9]{0,8}[\])]?$/.test(t) && !NUM_RE.test(t));
       let k = j - 1;
-      while (k >= 0 && !lines[k].trim()) k--;
-      const sameCount = k >= 0 && splitTokens(stripComment(lines[k]), delimiter).length === splitTokens(stripComment(lines[j]), delimiter).length;
-      if (unitish && sameCount && !isCommentLine(lines[j]) && /[a-zA-Z]/.test(lines[j]) && splitTokens(lines[j], delimiter).some(t => /[[(]|^(m|s|ms|g|v|a|ft|pa|hpa|deg|°c|°f|%)$/i.test(t))) {
+      while (k >= 0 && (bodies[k] == null || !bodies[k].trim())) k--;
+      const sameCount = k >= 0 && splitTokens(stripComment(bodies[k]), delimiter).length === splitTokens(stripComment(bodies[j]), delimiter).length;
+      if (unitish && sameCount && !isCommentLine(bodies[j]) && /[a-zA-Z]/.test(bodies[j]) && splitTokens(bodies[j], delimiter).some(t => /[[(]|^(m|s|ms|g|v|a|ft|pa|hpa|deg|°c|°f|%)$/i.test(t))) {
         unitsIdx = j; headerIdx = k;
       } else {
         headerIdx = j;
@@ -219,19 +402,31 @@ function layoutText(text, fmt) {
   }
   if (dataStart < 0) dataStart = lines.length;
 
-  // The usual row: its token count, its bracketed groups, its date+time pairs
+  // The usual row: its token count, its bracketed groups, its date+time pairs,
+  // and which places hold numbers
   const sampleRows = [];
   for (let i = dataStart; i < lines.length && sampleRows.length < 60; i++) {
-    if (lines[i].trim() && !isCommentLine(lines[i])) sampleRows.push(mergeDateTokens(splitTokens(lines[i], delimiter)));
+    if (data(i)) sampleRows.push(mergeDateTokens(splitTokens(bodies[i], delimiter)));
   }
   const width = sampleRows.length ? modeOf(sampleRows.map(r => r.length)) : 0;
   const template = sampleRows.find(r => r.length === width) || [];
   const splitGroups = fmt.splitGroups !== false;
   const groupSizes = template.map(t => (splitGroups && isGroupToken(t) ? Math.max(1, groupItems(t, dc).length) : 1));
+  const classes = template.map((_, j) => {
+    let num = 0, any = 0;
+    for (const r of sampleRows) {
+      if (r.length !== width) continue;
+      const c = tokenClass(r[j], dc);
+      if (c !== 'blank') { any++; if (c === 'num') num++; }
+    }
+    return any && num / any >= 0.5 ? 'num' : 'any';
+  });
+  let lastDataIdx = -1;
+  for (let i = lines.length - 1; i >= dataStart && lastDataIdx < 0; i--) if (data(i)) lastDataIdx = i;
 
   let header = [];
   if (headerIdx >= 0) {
-    header = splitTokens(stripComment(lines[headerIdx]), delimiter);
+    header = splitTokens(stripComment(at(headerIdx)), delimiter);
     if (delimiter === ' ' && header.length !== width) {
       // "Alt (m)" split at its space: join each bracket back onto the name before it
       const merged = [];
@@ -241,11 +436,15 @@ function layoutText(text, fmt) {
       }
       if (merged.length === width) header = merged;
     }
+    // "HEADER,ts,alt,...": a word before the names
+    if (header.length === width + 1 && /^(header|hdr|columns?|fields?|names?):?$/i.test(header[0])) header.shift();
+    // A line above the data that doesn't fit it isn't its header (a message in a log)
+    if (autoHeader && (header.length > width || header.length < width - 1)) { header = []; headerIdx = -1; unitsIdx = -1; }
   }
-  const units = unitsIdx >= 0 ? splitTokens(lines[unitsIdx], delimiter) : [];
+  const units = unitsIdx >= 0 ? splitTokens(at(unitsIdx), delimiter) : [];
   const total = groupSizes.reduce((a, b) => a + b, 0);
   let names = [];
-  if (header.length === groupSizes.length) {
+  if (header.length === groupSizes.length || (header.length === groupSizes.length - 1 && autoHeader)) {
     groupSizes.forEach((size, j) => {
       const h = header[j] || `col ${j + 1}`;
       const withUnit = units[j] ? `${h} (${units[j].replace(/^[[(]|[\])]$/g, '')})` : h;
@@ -261,23 +460,50 @@ function layoutText(text, fmt) {
     seen.set(n, c);
     return c > 1 ? `${n} ${c}` : n;
   });
-  return { lines, delimiter, decimalComma: dc, headerIdx, unitsIdx, dataStart, groupSizes, width, names, embedded, splitGroups };
+  return { kind: 'table', lines, bodies, prefix, delimiter, decimalComma: dc, headerIdx, unitsIdx, dataStart, groupSizes, width, names,
+           classes, lastDataIdx, embedded, splitGroups };
 }
 
 // Every row of a text file into columns: numbers for numeric columns
-// (NaN where a reading is missing), strings for dates and text.
+// (NaN where a reading is missing), strings for dates and text. Lines that
+// don't fit the usual row are skipped: a log's messages, prompts and
+// tracebacks. A short last line (the logger cut off mid-line) is kept.
+// Readings before the data that don't fit (a one-off "data preview") are
+// kept aside, and "Launch!" lines marked.
 function readTextTable(text, fmt) {
   const lay = layoutText(text, fmt);
-  const { lines, delimiter, decimalComma: dc, dataStart, groupSizes, names } = lay;
+  if (lay.kind === 'labelled') return readLabelledTable(lay);
+  const { lines, bodies, delimiter, decimalComma: dc, dataStart, groupSizes, names, classes, lastDataIdx } = lay;
+  const width = groupSizes.length;
   const total = names.length;
   const raw = names.map(() => []);
-  const lineNos = [];
-  let oddRows = 0;
-  for (let i = dataStart; i < lines.length; i++) {
-    const line = lines[i];
-    if (!line.trim() || isCommentLine(line)) continue;
-    const tokens = mergeDateTokens(splitTokens(line, delimiter));
-    if (tokens.length !== groupSizes.length) oddRows++;
+  const lineNos = [], markers = [], extras = [];
+  const status = new Uint8Array(lines.length);   // 1 a row, 2 a launch line, 3 a reading kept aside
+  let oddRows = 0, skipped = 0;
+  const fits = tokens => tokens.every((t, j) => (j >= width ? BLANK_RE.test(t.trim())
+    : classes[j] !== 'num' || ['num', 'blank'].includes(tokenClass(t, dc))));
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i], body = bodies[i];
+    if (i === lay.headerIdx || i === lay.unitsIdx || !line.trim() || isCommentLine(line)) continue;
+    if (MARKER_RE.test(line)) { markers.push({ row: lineNos.length, name: 'Launch command', line: i + 1 }); status[i] = 2; continue; }
+    let tokens = null, ok = false;
+    if (width && i >= dataStart && body != null && body.trim() && !isCommentLine(body)) {
+      tokens = mergeDateTokens(splitTokens(body, delimiter));
+      ok = fits(tokens) && (tokens.length >= width || tokens.length * 2 >= width || i === lastDataIdx);
+    }
+    if (!ok) {
+      if (!lineNos.length && body != null && extras.length < 3 && numericLine(body)) {
+        const values = looseNumbers(body).nums;
+        if (values.length < total && !extras.some(e => e.values.join() === values.join())) {
+          extras.push({ line: i + 1, text: line.trim(), values });
+          status[i] = 3;
+          continue;
+        }
+      }
+      skipped++;
+      continue;
+    }
+    if (tokens.length !== width) oddRows++;
     let k = 0;
     for (let j = 0; j < tokens.length && k < total; j++) {
       const size = groupSizes[j] || 1;
@@ -290,9 +516,11 @@ function readTextTable(text, fmt) {
       }
     }
     for (; k < total; k++) raw[k].push('');
+    status[i] = 1;
     lineNos.push(i + 1);
   }
-  return { source: 'text', layout: lay, oddRows, lineNos, ...typedColumns(names, raw, dc) };
+  lay.status = status;
+  return { source: 'text', layout: lay, oddRows, skippedLines: skipped, lineNos, markers, extras, ...typedColumns(names, raw, dc) };
 }
 
 // Each column's kind (num, date or text) from what's in it, and numeric
@@ -406,9 +634,36 @@ function readJsonTable(text) {
 function readTable(rec) {
   const looksJson = /\.(json|ndjson|jsonl)$/i.test(rec.name) || /^\s*[[{]/.test(rec.text.slice(0, 200));
   if (looksJson) {
-    try { return readJsonTable(rec.text); } catch (e) { if (/\.(json|ndjson|jsonl)$/i.test(rec.name)) throw e; }
+    try { return applyMissing(readJsonTable(rec.text), rec.format); } catch (e) { if (/\.(json|ndjson|jsonl)$/i.test(rec.name)) throw e; }
   }
-  return readTextTable(rec.text, rec.format || {});
+  return applyMissing(readTextTable(rec.text, rec.format || {}), rec.format);
+}
+
+// A value a logger writes for "no reading" (-666.0 when the GPS has no fix):
+// a gap, not a reading. Found by itself when -666, -999 or -9999 turns up
+// again and again; the format can name another, or none ('').
+const MISSING_GUESSES = [-666, -999, -9999];
+function applyMissing(table, fmt) {
+  if (!table || !table.cols) return table;
+  const setting = fmt && fmt.missing != null ? String(fmt.missing).trim() : 'auto';
+  let marker = NaN;
+  if (setting === 'auto') {
+    const counts = new Map();
+    table.cols.forEach((col, i) => {
+      if (table.kinds[i] !== 'num') return;
+      for (const v of col) if (MISSING_GUESSES.includes(v)) counts.set(v, (counts.get(v) || 0) + 1);
+    });
+    let n = 0;
+    for (const [v, c] of counts) if (c > n) { marker = v; n = c; }
+    if (n < 3) marker = NaN;
+  } else if (setting) {
+    marker = parseNum(setting);
+  }
+  if (Number.isNaN(marker)) return table;
+  let count = 0;
+  table.cols = table.cols.map((col, i) => (table.kinds[i] !== 'num' ? col : col.map(v => (v === marker ? (count++, NaN) : v))));
+  table.missing = { value: marker, count };
+  return table;
 }
 
 // ── Dates and time zones ──────────────────────────────────────────────────────
@@ -516,7 +771,9 @@ function splitUnit(name) {
 
 function tableSignature(table) {
   const lay = table.layout || {};
-  const delim = table.source === 'text' ? (DELIMITERS.find(d => d.value === lay.delimiter) || { name: '?' }).name : 'json';
+  if (lay.kind === 'labelled') return `labelled|${table.names.join('|')}`;
+  const delim = (table.source === 'text' ? (DELIMITERS.find(d => d.value === lay.delimiter) || { name: '?' }).name : 'json')
+    + (lay.prefix ? `|${lay.prefix}` : '');
   return lay.headerIdx >= 0 || table.source === 'json' ? `${delim}|${table.names.join('|')}` : `${delim}|${table.names.length} columns`;
 }
 
@@ -526,6 +783,9 @@ function guessFormat(table, base = {}) {
   const lay = table.layout || {};
   const fmt = {
     v: 1, name: base.name || '',
+    layout: base.layout || 'auto',
+    prefix: base.prefix != null ? base.prefix : (lay.prefix || 'auto'),
+    missing: base.missing != null ? base.missing : 'auto',
     delimiter: lay.delimiter || base.delimiter || 'auto',
     headerLine: base.headerLine != null ? base.headerLine : lay.headerIdx >= 0 ? lay.headerIdx + 1 : (table.source === 'text' ? 0 : 'auto'),
     splitGroups: base.splitGroups !== false, decimalComma: !!base.decimalComma,
@@ -536,7 +796,8 @@ function guessFormat(table, base = {}) {
   let xi = names.findIndex((n, i) => kinds[i] === 'date');
   if (xi < 0) xi = names.findIndex((n, i) => kinds[i] === 'num' && X_NAME_RE.test(splitUnit(n).label.trim()));
   if (xi < 0) {
-    xi = names.findIndex((n, i) => {
+    // A column that keeps going up; one with fractions (seconds) before a whole-number count (packets)
+    const rising = names.map((n, i) => i).filter(i => {
       if (kinds[i] !== 'num') return false;
       const v = cols[i].filter(Number.isFinite);
       if (v.length < 3) return false;
@@ -544,6 +805,7 @@ function guessFormat(table, base = {}) {
       for (let k = 1; k < Math.min(v.length, 500); k++) if (v[k] > v[k - 1]) up++;
       return up / (Math.min(v.length, 500) - 1) > 0.97;
     });
+    xi = rising.find(i => cols[i].some(v => Number.isFinite(v) && v % 1 !== 0)) ?? rising[0] ?? -1;
   }
   names.forEach((name, i) => {
     const { label, unit } = splitUnit(name);
@@ -565,6 +827,23 @@ function guessFormat(table, base = {}) {
     if (c.role === 'x' && name !== fmt.x.column) c.role = 'value';
   }
   if (fmt.x.column && fmt.columns[fmt.x.column]) fmt.columns[fmt.x.column].role = 'x';
+  // A reading before the data (a "data preview"): which column each of its
+  // values belongs to. Guessed only where a value matches a column's first
+  // reading closely (latitude, longitude); the rest are left to you.
+  const ex = table.extras && table.extras[0];
+  if (ex) {
+    const kept = Array.isArray(base.extraMap) && base.extraMap.length === ex.values.length ? base.extraMap : null;
+    fmt.extraMap = kept || ex.values.map(v => {
+      let best = '', bestD = Infinity;
+      names.forEach((n, i) => {
+        if (kinds[i] !== 'num' || n === fmt.x.column) return;
+        const first = cols[i].find(Number.isFinite);
+        const d = Math.abs(first - v);
+        if (d <= Math.max(1e-9, 1e-4 * Math.abs(v)) && d < bestD) { best = n; bestD = d; }
+      });
+      return best;
+    });
+  }
   return fmt;
 }
 
@@ -592,7 +871,7 @@ function guessX(table, xi) {
 // The settings that change how the text is split up (rather than what's done with it)
 function parseOptions(fmt) {
   const out = {};
-  for (const k of ['delimiter', 'headerLine', 'splitGroups', 'decimalComma']) if (fmt && fmt[k] != null) out[k] = fmt[k];
+  for (const k of ['layout', 'prefix', 'delimiter', 'headerLine', 'splitGroups', 'decimalComma', 'missing']) if (fmt && fmt[k] != null) out[k] = fmt[k];
   return out;
 }
 
@@ -691,7 +970,7 @@ function buildSets(rec, table) {
   const valueCols = Object.entries(fmt.columns).filter(([name, c]) => c.role === 'value' && colIndex(name) >= 0);
   const eventCols = Object.entries(fmt.columns).filter(([name, c]) => c.role === 'events' && colIndex(name) >= 0);
   const xTitle = kind === 'date' ? `Time (${BROWSER_ZONE})` : kind === 'row' ? 'Row'
-    : `${xi >= 0 ? splitUnit(fmt.x.column).label.replace(/[_\s.-]*(ms|us|µs|s|sec|secs|seconds|millis|micros|min|mins|h)$/i, '') || 'time' : 'time'} (s)`;
+    : `${xi >= 0 ? splitUnit(fmt.x.column).label.replace(/[_\s.-]+(ms|us|µs|s|sec|secs|seconds|millis|micros|min|mins|h)$/i, '') || 'time' : 'time'} (s)`;
 
   return runs.map(([a, b], run) => {
     const rows = [];
@@ -719,10 +998,36 @@ function buildSets(rec, table) {
       const src = table.cols[colIndex(name)];
       return rows.map(i => String(src[i] ?? '').trim());
     });
+    // "Launch!" in the log: the reading after it
+    const logEvents = [];
+    for (const m of table.markers || []) {
+      const k = rows.findIndex(i => i >= m.row);
+      if (k >= 0 && m.row >= a && m.row < b) logEvents.push({ name: m.name, x: x[k], source: 'state' });
+    }
+    // The reading kept aside before the data: drawn one step before the first reading
+    let preview = null;
+    const ex = run === 0 && x.length && Array.isArray(fmt.extraMap) && fmt.extraMap.some(Boolean)
+      ? (table.extras || []).find(e => e.values.length === fmt.extraMap.length) : null;
+    if (ex) {
+      const values = {};
+      fmt.extraMap.forEach((name, p) => {
+        const f = name && fields.find(fl => fl.name === name);
+        if (!f) return;
+        const unit = ((fmt.columns[name] || {}).unit || '').trim();
+        values[f.id] = TEMP_F_RE.test(unit) ? (ex.values[p] - 32) * 5 / 9 : ex.values[p];
+      });
+      const diffs = [];
+      for (let q = 1; q < Math.min(x.length, 50); q++) if (x[q] > x[q - 1]) diffs.push(x[q] - x[q - 1]);
+      const px = x[0] - (median(diffs) || (kind === 'date' ? 1000 : 1));
+      if (Object.keys(values).length) {
+        preview = { x: px, xs: kind === 'date' ? msToUploadDisplay(px, subSecond) : px, values, line: ex.line, text: ex.text };
+      }
+    }
     const color = (rec.colors && rec.colors[run]) || UPLOAD_COLORS[((rec.colorIndex || 0) + run) % UPLOAD_COLORS.length];
     const base = rec.name.replace(/\.[^.]+$/, '');
     const set = {
       key, rec, run, runs: runs.length, xKind: kind, xTitle, x, xs, fields, states, subSecond,
+      stateNames: eventCols.map(([name]) => name), logEvents, preview,
       color, name: runs.length > 1 ? `${rec.name} · run ${run + 1}` : rec.name,
       short: (base.length > 16 ? `${base.slice(0, 15)}…` : base) + (runs.length > 1 ? ` r${run + 1}` : ''),
       rowsDropped: (b - a) - rows.length, firstLine: table.lineNos ? table.lineNos[a] : null,
@@ -742,7 +1047,7 @@ function buildSets(rec, table) {
 
 const EVENT_NAMES = ['Launch', '2nd stage ignition', 'Apogee', 'Drogue chute', 'Main chute', 'Chute deployment', 'Landing'];
 const STATE_EVENTS = [
-  { name: '2nd stage ignition', re: /stage.?2|2nd|second|sustainer|upper|ignition.?2|stage.?two/i },
+  { name: '2nd stage ignition', re: /stage.?2|2nd|second|sustainer|upper|ignition.?2|stage.?two|(^|[^a-z0-9])s2(?![0-9])/i },
   { name: 'Apogee', re: /apogee|peak/i },
   { name: 'Drogue chute', re: /drogue/i },
   { name: 'Main chute', re: /(^|[^a-z])main([^a-z]|$)/i },
@@ -753,11 +1058,17 @@ const STATE_EVENTS = [
 ];
 const FLAG_NAME_RE = /launch|liftoff|apogee|drogue|main|chute|deploy|land|touchdown|ignit|stage/i;
 
-const BEFORE_FLIGHT_RE = /^(pre|pad|idle|arm|ready|standby|init|calib|boot|startup|wait|safe)/i;
+const BEFORE_FLIGHT_RE = /^(pre|pad|on.?pad|on.?rail|idle|arm|ready|standby|init|calib|boot|startup|wait|safe|ground.?idle)/i;
+const BOOLISH_RE = /^(true|false|yes|no|on|off|ok|none|null|nan)$/i;
 function eventFromText(value) {
   if (BEFORE_FLIGHT_RE.test(String(value).trim())) return null;
   const found = STATE_EVENTS.find(e => e.re.test(value));
   return found ? found.name : null;
+}
+// A state with no usual event name keeps its own: MOTOR_BURNOUT -> "Motor burnout"
+function stateEventName(s) {
+  const t = String(s).trim().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').toLowerCase();
+  return t.charAt(0).toUpperCase() + t.slice(1);
 }
 
 function median(values) {
@@ -768,16 +1079,31 @@ function median(values) {
 function detectFlightEvents(set) {
   const events = [];
   const have = name => events.some(e => e.name === name);
-  // A flight-state column: each state's first start
-  for (const states of set.states) {
-    let prev = null;
+  for (const e of set.logEvents || []) if (!have(e.name)) events.push(e);
+  // A flight-state column: each state's first start. States with no usual
+  // event name (MOTOR_BURNOUT, SUSTAINER after S2_IGNITION) keep their own,
+  // when the column is clearly flight states.
+  set.states.forEach((states, c) => {
+    const distinct = new Set(states.filter(Boolean));
+    const ownNames = distinct.size <= 12
+      && ([...distinct].some(s => eventFromText(s)) || STATE_NAME_RE.test((set.stateNames || [])[c] || ''));
+    // A state seen once whose letters are another's with some missing
+    // (MOTR_UROT for MOTOR_BURNOUT) is that one garbled by the radio
+    const tally = new Map();
+    for (const s of states) if (s) tally.set(s, (tally.get(s) || 0) + 1);
+    const letters = s => s.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const within = (a, b) => { let k = 0; for (const ch of b) if (ch === a[k]) k++; return k === a.length; };
+    const garbled = s => tally.get(s) === 1
+      && [...distinct].some(o => o !== s && letters(o).length > letters(s).length && letters(s).length >= 0.6 * letters(o).length && within(letters(s), letters(o)));
+    const seen = new Set();
     states.forEach((s, i) => {
-      if (s === prev || !s) { prev = s || prev; return; }
-      prev = s;
-      const name = eventFromText(s);
+      if (!s || seen.has(s) || garbled(s)) return;
+      seen.add(s);
+      let name = eventFromText(s);
+      if ((!name || have(name)) && ownNames && !BEFORE_FLIGHT_RE.test(s) && !BOOLISH_RE.test(s) && /[a-z]{2}/i.test(s)) name = stateEventName(s);
       if (name && !have(name)) events.push({ name, x: set.x[i], source: 'state' });
     });
-  }
+  });
   // 0/1 columns named for an event (apogee_detected, ...): their first 1
   for (const f of set.fields) {
     if (!FLAG_NAME_RE.test(f.name)) continue;
@@ -808,36 +1134,62 @@ function movingMean(values, window) {
 }
 
 function estimateFlightEvents(set) {
-  const altField = set.fields.find(f => /alt|height|elev|baro|agl|asl/i.test(`${f.name} ${f.label}`) && !/gps/i.test(f.name))
-    || set.fields.find(f => /alt|height|elev/i.test(`${f.name} ${f.label}`));
+  // Of the altitude columns, the one that climbs most (a barometer's, usually;
+  // a GPS altitude wanders on the ground and lags in flight, so it counts half)
+  const climb = f => {
+    const v = Array.from(f.values).filter(Number.isFinite).sort((p, q) => p - q);
+    return v.length < 20 ? 0 : v[Math.floor(v.length * 0.98)] - v[Math.floor(v.length * 0.02)];
+  };
+  let altField = null, best = 0;
+  for (const f of set.fields) {
+    const text = `${f.name} ${f.label}`;
+    if (!/alt|height|elev|baro|agl|asl/i.test(text)) continue;
+    const score = climb(f) * (/gps|^galt/i.test(f.label) && !/baro|bmp|bme/i.test(text) ? 0.5 : 1);
+    if (score > best) { best = score; altField = f; }
+  }
   if (!altField) return [];
   const idx = [];
   altField.values.forEach((v, i) => { if (Number.isFinite(v)) idx.push(i); });
   if (idx.length < 20) return [];
   const xs = idx.map(i => set.x[i]);
-  const w = Math.max(3, Math.min(51, Math.round(idx.length / 400) | 1));
+  // Smoothed, except a short log (a reading a second): smoothing would pull the launch early
+  const w = idx.length < 100 ? 1 : Math.max(3, Math.min(51, Math.round(idx.length / 400) | 1));
   const s = movingMean(idx.map(i => altField.values[i]), w);
   const n = s.length;
-  const ground = median(Array.from(s.slice(0, Math.max(10, Math.floor(n * 0.02)))));
+  // The ground: the readings before the launch command when the log has one,
+  // else the first few
+  let groundN = n >= 500 ? Math.floor(n * 0.02) : Math.max(3, Math.floor(n * 0.1));
+  const command = (set.logEvents || []).find(e => e.name === 'Launch command');
+  if (command) { const k = xs.findIndex(x => x >= command.x); if (k >= 1) groundN = k; }
+  const ground = median(idx.slice(0, groundN).map(i => altField.values[i]));   // raw: smoothing would blend in the climb
   let peak = 0;
   for (let i = 1; i < n; i++) if (s[i] > s[peak]) peak = i;
   const gain = s[peak] - ground;
   if (!(gain >= 5)) return [];
   const events = [];
   const at = i => xs[Math.max(0, Math.min(n - 1, i))];
+  // Landing: back down to the ground and staying there
+  let l0 = peak;
+  while (l0 < n - 1 && s[l0] > ground + 0.05 * gain) l0++;
+  let l1 = l0;
+  while (l1 < n - 1 && s[l1] > ground + 0.01 * gain) l1++;
+  const flightEnd = l0 < n - 1 ? l0 : n;   // before touching down (the landing jolts too)
 
-  // Launch: rising through 10% of the climb, from where it left the ground
+  // Launch: rising through 10% of the climb and staying up, from where it
+  // left the ground. On the readings themselves: smoothing would pull it early.
+  const r = idx.map(i => altField.values[i]);
+  const up = k => r[k] >= ground + 0.1 * gain && (k + 1 >= n || r[k + 1] >= ground + 0.1 * gain);
   let i1 = 0;
-  while (i1 < peak && s[i1] < ground + 0.1 * gain) i1++;
+  while (i1 < peak && !up(i1)) i1++;
   let i0 = i1;
-  while (i0 > 0 && s[i0 - 1] > ground + 0.01 * gain) i0--;
+  while (i0 > 0 && r[i0 - 1] > ground + 0.01 * gain) i0--;
   let launch = { name: 'Launch', x: at(i0 - 1), x2: at(i1), source: 'estimate' };
 
   // Acceleration: its bursts (motor burns) refine launch and find a 2nd stage
   const accFields = set.fields.filter(f => /acc/i.test(f.name));
   if (accFields.length) {
     const mag = idx.map(i => Math.sqrt(accFields.reduce((sum, f) => sum + (Number.isFinite(f.values[i]) ? f.values[i] ** 2 : 0), 0)));
-    const base = median(mag.slice(0, Math.max(10, Math.floor(n * 0.02))));
+    const base = median(mag.slice(0, groundN));
     const sorted = [...mag].sort((a, b) => a - b);
     const top = sorted[Math.floor(sorted.length * 0.995)];
     const threshold = base + 0.35 * (top - base);
@@ -856,10 +1208,10 @@ function estimateFlightEvents(set) {
       const second = real.find(([a2]) => a2 > real[0][1] + 2 && a2 < peak);
       if (second) events.push({ name: '2nd stage ignition', x: at(second[0] - 1), x2: at(second[0] + 1), source: 'estimate' });
     }
-    // A jolt after apogee: a chute opening
+    // A jolt between apogee and landing: a chute opening (not the rocket picked up after)
     let jolt = -1, joltMag = 0;
-    for (let i = peak + 1; i < n; i++) if (mag[i] > joltMag) { joltMag = mag[i]; jolt = i; }
-    const spread = median(mag.slice(peak).map(v => Math.abs(v - base)));
+    for (let i = peak + 1; i < flightEnd; i++) if (mag[i] > joltMag) { joltMag = mag[i]; jolt = i; }
+    const spread = median(mag.slice(peak, flightEnd).map(v => Math.abs(v - base)));
     if (jolt > 0 && joltMag - base > 6 * Math.max(spread, 1e-9) && joltMag > threshold * 0.5) {
       events.push({ name: 'Chute deployment', x: at(jolt - 2), x2: at(jolt + 2), source: 'estimate' });
     }
@@ -887,11 +1239,7 @@ function estimateFlightEvents(set) {
     }
   }
 
-  // Landing: back down to the ground and staying there
-  let l0 = peak;
-  while (l0 < n - 1 && s[l0] > ground + 0.05 * gain) l0++;
-  let l1 = l0;
-  while (l1 < n - 1 && s[l1] > ground + 0.01 * gain) l1++;
+  // Landing (found above)
   if (l0 < n - 1) events.push({ name: 'Landing', x: at(l0), x2: at(l1), source: 'estimate' });
   return events;
 }
@@ -1003,6 +1351,7 @@ function buildUploadPicker() {
           <button type="button" class="action-btn" onclick="openUploadEvents('${set.key}')"
                   title="Flight events on this ${set.runs > 1 ? 'run' : 'file'}: launch, apogee, chutes, landing">⚑ Events${n ? ` (${n})` : ''}</button>
           <button type="button" class="action-btn" onclick="editUploadFormat('${set.rec.id}')" title="How this file is read: columns, labels, units, x axis">✎ Format</button>
+          <button type="button" class="action-btn" onclick="downloadUploadSet('${set.key}')" title="Save this ${set.runs > 1 ? 'run' : 'file'} as a CSV: every column, as read here (messages and garbled lines left out)">⤓ CSV</button>
           <button type="button" class="action-btn action-red" onclick="removeUpload('${set.rec.id}')" title="Remove this file from this browser">✕</button>
         </span>
       </div>`;
@@ -1078,6 +1427,22 @@ function uploadPackets(fields, start, end) {
     packets[seriesKey(f)] = { uploaded: true, xs, ys };
   }
   return packets;
+}
+
+// A field's reading from before the data (its "data preview"), as a ◇ beside
+// its line: the time isn't in the file, so it sits a step before the first reading.
+function uploadPreviewTrace(f, yaxis, color) {
+  const set = uploadFieldSet(f);
+  const p = set && set.preview;
+  const v = p && p.values[f.id];
+  if (!Number.isFinite(v)) return null;
+  const [start, end] = uploadRange();
+  if ((start != null && p.x < start) || (end != null && p.x > end)) return null;
+  return {
+    x: [p.xs], y: [convertForField(f, [v])[0]], type: 'scatter', mode: 'markers', yaxis, showlegend: false, name: 'data preview',
+    marker: { color, size: 10, symbol: 'diamond-open', line: { width: 2, color } },
+    hovertemplate: `Reading before the data (line ${p.line}).<br>Its time isn't in the file: drawn just before the first reading.<br>%{y}<extra></extra>`,
+  };
 }
 
 function parseRangeValue(text) {
@@ -1213,7 +1578,8 @@ function eventShapes(sets, traces) {
   const close = (hi - lo) * 0.03;
   annotations.forEach((a, k) => {
     const prev = annotations[k - 1];
-    if (prev && Math.abs(num(a.x) - num(prev.x)) < close && prev.y === 1) a.y = 0.55;
+    // Labels of events close together: on alternate sides of their lines
+    if (prev && Math.abs(num(a.x) - num(prev.x)) < close && prev.xanchor === 'right') a.xanchor = 'left';
   });
   return { shapes, annotations };
 }
@@ -1380,17 +1746,27 @@ function renderUploadSetup() {
   const lineCount = lay.lines ? lay.lines.length : table.rowCount;
   const delimName = v => (DELIMITERS.find(d => d.value === v) || { name: v }).name;
 
+  // The file's lines around where the readings start, each marked with what
+  // it was read as; the launch line and a reading kept aside too
   let raw = '';
+  const labelled = lay.kind === 'labelled';
   if (isText) {
+    const st = lay.status || new Uint8Array(0);
+    const firstRow = st.indexOf(1) >= 0 ? st.indexOf(1) : lay.dataStart;
+    const anchor = lay.headerIdx >= 0 ? Math.min(lay.headerIdx, firstRow) : firstRow;
     const shown = new Set();
-    const first = Math.max(0, Math.min(lay.headerIdx >= 0 ? lay.headerIdx : lay.dataStart, lay.dataStart) - 6);
-    for (let i = first; i < Math.min(lay.lines.length, lay.dataStart + 6); i++) shown.add(i);
-    raw = [...shown].map(i => {
-      const cls = i === lay.headerIdx ? 'us-l-header' : i === lay.unitsIdx ? 'us-l-units' : i >= lay.dataStart ? 'us-l-data' : 'us-l-skip';
+    for (let i = Math.max(0, anchor - 6); i < Math.min(lay.lines.length, firstRow + (labelled ? 14 : 6)); i++) shown.add(i);
+    for (const e of [...(table.extras || []), ...(table.markers || [])]) {
+      for (let i = Math.max(0, e.line - 2); i <= Math.min(lay.lines.length - 1, e.line); i++) shown.add(i);
+    }
+    const order = [...shown].sort((p, q) => p - q);
+    raw = order.map((i, k) => {
+      const cls = i === lay.headerIdx ? 'us-l-header' : i === lay.unitsIdx ? 'us-l-units'
+        : st[i] === 1 ? 'us-l-data' : st[i] === 2 ? 'us-l-mark' : st[i] === 3 ? 'us-l-extra' : 'us-l-skip';
       const line = lay.lines[i].length > 160 ? `${lay.lines[i].slice(0, 160)}…` : lay.lines[i];
-      return `<span class="${cls}"><span class="us-ln">${i + 1}</span>${uploadEsc(line)}</span>`;
+      const gap = (k === 0 ? i > 0 : i > order[k - 1] + 1) ? '<span class="us-l-skip">…</span>\n' : '';
+      return `${gap}<span class="${cls}"><span class="us-ln">${i + 1}</span>${uploadEsc(line)}</span>`;
     }).join('\n');
-    if (first > 0) raw = `<span class="us-l-skip">…</span>\n${raw}`;
   }
 
   const headerOpts = ['<option value="auto">find it</option>', '<option value="0">none</option>']
@@ -1445,8 +1821,24 @@ function renderUploadSetup() {
   const evSource = sets.length && sets[0].autoEvents.length
     ? `found: ${sets[0].autoEvents.map(e => e.name + (e.source === 'estimate' ? ' (est.)' : '')).join(', ')}`
     : 'none found: no flight-state column, or no altitude column to estimate them from';
-  const summary = error ? `<span class="us-error">${uploadEsc(error)}</span>` : sets.map(s =>
+  const empty = !error && !sets.some(s => s.x.length);
+  const summary = error ? `<span class="us-error">${uploadEsc(error)}</span>`
+    : empty ? `<span class="us-error">No readings found in this file. If they're there, try another layout or separator above; otherwise Cancel.</span>`
+    : sets.map(s =>
     `${uploadEsc(s.name)}: ${s.x.length.toLocaleString()} rows, ${s.fields.length} value column${s.fields.length === 1 ? '' : 's'}, x from ${uploadEsc(formatX(s, s.x[0]))} to ${uploadEsc(formatX(s, s.x[s.x.length - 1]))}${s.rowsDropped ? ` (${s.rowsDropped} rows with no x left out)` : ''}`).join('<br>');
+
+  // A reading before the data with no time (a "data preview"): which column each value is
+  const ex = (table.extras || [])[0];
+  const plotCols = table.names.filter((n, i) => table.kinds[i] === 'num' && (fmt.columns[n] || {}).role === 'value');
+  const extrasHtml = ex ? `
+    <div class="us-row us-extra">
+      <span>Line ${ex.line} is a reading before the data, with no time: <code>${uploadEsc(ex.text.length > 90 ? `${ex.text.slice(0, 90)}…` : ex.text)}</code>.
+        It's drawn as ◇ just before the first reading. Its values are</span>
+      ${ex.values.map((v, p) => `<label>${uploadEsc(String(v))} → <select onchange="usSetExtra(${p}, this.value)">
+        <option value="">not drawn</option>
+        ${plotCols.map(n => `<option value="${uploadEsc(n)}"${(fmt.extraMap || [])[p] === n ? ' selected' : ''}>${uploadEsc((fmt.columns[n] || {}).label || n)}</option>`).join('')}
+      </select></label>`).join('')}
+    </div>` : '';
 
   el.hidden = false;
   el.innerHTML = `
@@ -1458,15 +1850,25 @@ function renderUploadSetup() {
       Save the format file to skip these questions next time (upload it together with the data).</p>
     ${isText ? `
     <div class="us-row">
+      <label>Each reading is <select id="us-layout" onchange="usSetParse('layout', this.value)">
+        <option value="table"${labelled ? '' : ' selected'}>one line of values</option>
+        <option value="labelled"${labelled ? ' selected' : ''}>lines of "Name: value"</option>
+      </select></label>
+      ${labelled ? '' : `
       <label>Values separated by <select id="us-delim" onchange="usSetParse('delimiter', this.value)">
         ${DELIMITERS.map(d => `<option value="${uploadEsc(d.value)}"${lay.delimiter === d.value ? ' selected' : ''}>${d.name}</option>`).join('')}
       </select></label>
       <label>Header on <select id="us-header" onchange="usSetParse('headerLine', this.value)">${headerOpts}</select></label>
+      <label title="Lines that don't start like this are skipped: a log's messages and prompts. Empty: any line.">Only lines starting
+        <input id="us-prefix" class="us-prefix" value="${uploadEsc(lay.prefix || '')}" placeholder="(any line)" onchange="usSetParse('prefix', this.value)"></label>
       <label title="Values in brackets, like (1.2 3.4 5.6), become a column each"><input type="checkbox" id="us-groups" ${fmt.splitGroups !== false ? 'checked' : ''} onchange="usSetParse('splitGroups', this.checked)"> split (a b c) into columns</label>
-      <label title="1,5 means one and a half"><input type="checkbox" id="us-dcomma" ${fmt.decimalComma ? 'checked' : ''} ${lay.delimiter === ',' ? 'disabled' : ''} onchange="usSetParse('decimalComma', this.checked)"> decimal commas</label>
+      <label title="1,5 means one and a half"><input type="checkbox" id="us-dcomma" ${fmt.decimalComma ? 'checked' : ''} ${lay.delimiter === ',' ? 'disabled' : ''} onchange="usSetParse('decimalComma', this.checked)"> decimal commas</label>`}
+      <label title="A value the logger writes when it has no reading (-666 when the GPS has no fix): drawn as a gap. Empty: none.">No reading is written as
+        <input id="us-missing" class="us-missing" value="${uploadEsc(fmt.missing === 'auto' ? (table.missing ? String(table.missing.value) : '') : fmt.missing)}" placeholder="none" onchange="usSetParse('missing', this.value)"></label>
     </div>
     <pre class="us-raw">${raw}</pre>
-    <p class="us-note"><span class="us-key us-l-header">header</span> <span class="us-key us-l-units">units</span> <span class="us-key us-l-data">data</span> <span class="us-key us-l-skip">skipped (notes above the header)</span>${table.oddRows ? ` · ${table.oddRows.toLocaleString()} rows have a different number of values: read as far as they go` : ''}</p>` : ''}
+    <p class="us-note"><span class="us-key us-l-header">header</span> <span class="us-key us-l-units">units</span> <span class="us-key us-l-data">readings</span> <span class="us-key us-l-mark">launch command</span> <span class="us-key us-l-extra">reading before the data</span> <span class="us-key us-l-skip">skipped</span>${table.skippedLines ? ` · ${table.skippedLines.toLocaleString()} line${table.skippedLines === 1 ? '' : 's'} skipped: messages, prompts, notes, and lines garbled or cut short` : ''}${table.oddRows ? ` · ${table.oddRows.toLocaleString()} short row${table.oddRows === 1 ? '' : 's'} read as far as ${table.oddRows === 1 ? 'it goes' : 'they go'}` : ''}${table.missing && table.missing.count ? ` · ${table.missing.count.toLocaleString()} readings of ${table.missing.value} left as gaps` : ''}</p>` : ''}
+    ${extrasHtml}
     <div class="us-cols-wrap"><table class="us-cols">
       <thead><tr><th>Column</th><th>First values</th><th>Use as</th><th>Label</th><th>Unit</th></tr></thead>
       <tbody>${rows}</tbody>
@@ -1493,9 +1895,9 @@ function renderUploadSetup() {
     <div class="us-actions">
       <button type="button" class="action-btn" onclick="downloadFormatFile([uploadEditing.rec])" title="Save these settings, to upload with later files">⤓ Format file</button>
       <button type="button" class="action-btn action-red" onclick="cancelUploadSetup()">Cancel</button>
-      <button type="button" id="us-add" class="plot-like-btn" onclick="finishUploadSetup()">${existing ? 'Save' : 'Add'}</button>
+      <button type="button" id="us-add" class="plot-like-btn" onclick="finishUploadSetup()"${empty ? ' disabled' : ''}>${existing ? 'Save' : 'Add'}</button>
     </div>`;
-  if (isText) document.getElementById('us-header').value = fmt.headerLine === 'auto' ? 'auto' : String(fmt.headerLine);
+  if (isText && !labelled) document.getElementById('us-header').value = fmt.headerLine === 'auto' ? 'auto' : String(fmt.headerLine);
   drawUploadPreview(sets);
 }
 
@@ -1520,6 +1922,11 @@ function drawUploadPreview(sets) {
     const thin = xs.length > PREVIEW_MAX_POINTS ? thinPoints(xs, ys, PREVIEW_MAX_POINTS) : { x: xs, y: ys };
     traces.push({ ...thin, type: 'scatter', mode: 'lines', name: uploadEsc(f.label + (f.unit ? ` (${f.unit})` : '')),
                   line: { color: FIELD_COLORS[k % FIELD_COLORS.length], width: 1.5 }, yaxis: k ? `y${k + 1}` : 'y' });
+    const v = set.preview && set.preview.values[f.id];
+    if (Number.isFinite(v)) {
+      traces.push({ x: [set.preview.xs], y: [v], type: 'scatter', mode: 'markers', showlegend: false, yaxis: k ? `y${k + 1}` : 'y',
+                    marker: { color: FIELD_COLORS[k % FIELD_COLORS.length], size: 9, symbol: 'diamond-open', line: { width: 2 } } });
+    }
   });
   const layout = {
     ...PLOTLY_LAYOUT_BASE, height: 240, margin: { l: 40, r: 10, t: 24, b: 36 }, showlegend: true,
@@ -1536,7 +1943,8 @@ function drawUploadPreview(sets) {
 // Editor changes. Reading options (separator, header...) read the file again.
 function usSetParse(key, value) {
   const { rec, fmt } = uploadEditing;
-  fmt[key] = key === 'headerLine' ? (value === 'auto' ? 'auto' : Number(value)) : value;
+  fmt[key] = key === 'headerLine' ? (value === 'auto' ? 'auto' : Number(value))
+    : key === 'prefix' || key === 'missing' ? String(value).trim() : value;
   const draft = { ...rec, format: fmt };
   try {
     const table = readTable(draft);
@@ -1571,6 +1979,15 @@ function usSetRole(i, role) {
 function usSetColumn(i, key, value) {
   const name = uploadEditing.table.names[i];
   uploadEditing.fmt.columns[name] = { ...uploadEditing.fmt.columns[name], [key]: value.trim() };
+  refreshUploadPreview();
+}
+
+function usSetExtra(p, name) {
+  const { table, fmt } = uploadEditing;
+  const ex = (table.extras || [])[0];
+  if (!ex) return;
+  if (!Array.isArray(fmt.extraMap) || fmt.extraMap.length !== ex.values.length) fmt.extraMap = ex.values.map(() => '');
+  fmt.extraMap[p] = name;
   refreshUploadPreview();
 }
 
@@ -1743,10 +2160,17 @@ function downloadPlottedFormats() {
   downloadFormatFile(recs.length ? recs : uploadRecords);
 }
 
-async function downloadUploadData(format) {
-  const fields = plottedFields().filter(Boolean);
+// One file (or run) as a CSV: all its columns, the whole of it
+function downloadUploadSet(key) {
+  const set = uploadSetByKey(key);
+  if (!set || !set.fields.length) { showAnalysisStatus('This file has no number columns to save: check its format.', 'warn'); return; }
+  downloadUploadData('csv', set.fields, true);
+}
+
+async function downloadUploadData(format, only = null, whole = false) {
+  const fields = only || plottedFields().filter(Boolean);
   if (!fields.length) { showAnalysisStatus('Pick at least one field to download.', 'warn'); return; }
-  const [start, end] = uploadRange();
+  const [start, end] = whole ? [null, null] : uploadRange();
   const packets = uploadPackets(fields, start, end);
   const series = fields.map(f => {
     const { xs, ys } = packets[seriesKey(f)];
@@ -1757,10 +2181,10 @@ async function downloadUploadData(format) {
   if (!count) { showAnalysisStatus('No readings for those fields in this range, so nothing to download.', 'warn'); return; }
   const sets = [...new Set(fields.map(uploadFieldSet))];
   const kind = sets[0].xKind;
-  const xTitle = kind === 'date' ? `time (${offsetLabel(-new Date().getTimezoneOffset())})` : uploadXTitle().toLowerCase();
+  const xTitle = kind === 'date' ? `time (${offsetLabel(-new Date().getTimezoneOffset())})` : sets[0].xTitle.toLowerCase();
   const unitOf = f => (isTempField(f) ? (useFahrenheit ? '°F' : '°C') : f.unit);
   const base = sets.length === 1 ? sets[0].rec.name.replace(/\.[^.]+$/, '') + (sets[0].runs > 1 ? `_run${sets[0].run + 1}` : '') : 'uploads';
-  const name = `${base.replace(/[^\w.-]+/g, '_')}_plotted.${format}`;
+  const name = `${base.replace(/[^\w.-]+/g, '_')}${whole ? '' : '_plotted'}.${format}`;
   const events = sets.flatMap(s => s.events.map(e => ({ ...e, file: s.name })));
   if (format === 'csv') {
     const rows = new Map();

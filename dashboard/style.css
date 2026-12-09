@@ -1750,6 +1750,12 @@
   .us-l-header { color: var(--teal); }
   .us-l-units { color: var(--purple); }
   .us-l-data { color: var(--text); }
+  .us-l-mark { color: var(--amber); font-weight: 600; }
+  .us-l-extra { color: var(--blue); }
+  .us-row input.us-prefix { width: 150px; font-family: var(--font-mono); }
+  .us-row input.us-missing { width: 70px; font-family: var(--font-mono); }
+  .us-extra code { font-family: var(--font-mono); font-size: 11px; color: var(--blue); word-break: break-all; }
+  .us-extra > span { color: var(--muted); flex-basis: 100%; }
   .us-key { font-family: var(--font-mono); font-size: 10px; border: 1px solid currentColor; border-radius: 4px; padding: 0 5px; }
   .us-cols-wrap { overflow-x: auto; max-height: 320px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; }
   .us-cols { border-collapse: collapse; width: 100%; font-size: 11px; }
@@ -1775,6 +1781,7 @@
     border-radius: 6px;
     cursor: pointer;
   }
+  .plot-like-btn:disabled { opacity: 0.4; cursor: not-allowed; }
   .ue-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .ue-row .ue-name { width: 170px; }
   .ue-row .ue-x { width: 150px; }
