@@ -74,7 +74,7 @@ let pickedColors = new Map();   // field id -> color, for the picked fields
 
 // For a field picked in a dropdown (scatter, day/day) rather than a chip.
 function baseFieldColor(f) {
-  if (f.upload) return FIELD_COLORS[f.def % FIELD_COLORS.length];
+  if (f.upload) { const set = uploadFieldSet(f); const shades = uploadShades(set ? set.color : UPLOAD_COLORS[0]); return shades[f.def % shades.length]; }
   return FIELD_COLORS[(f.def + f.node * 3) % FIELD_COLORS.length];
 }
 
@@ -87,8 +87,9 @@ function assignCheckedColors() {
   for (const f of analysisFields) {
     if (!tsSelectedFields.has(f.id) || pickedColors.has(f.id)) continue;
     const used = new Set(pickedColors.values());
-    const color = chosenFieldColors[f.id] || FIELD_COLORS.find(c => !used.has(c))
-      || FIELD_COLORS[pickedColors.size % FIELD_COLORS.length];
+    // An uploaded file's fields take shades of the file's color
+    const color = chosenFieldColors[f.id] || (f.upload ? uploadFieldColor(f, used) : null)
+      || FIELD_COLORS.find(c => !used.has(c)) || FIELD_COLORS[pickedColors.size % FIELD_COLORS.length];
     pickedColors.set(f.id, color);
   }
   document.querySelectorAll('.field-chip').forEach(chip => {
@@ -957,12 +958,16 @@ async function plotTimeSeries(start, end) {
     if (xs.length) anyPoints = true;
     const yaxis = axisRef(groups, f);
     const color = fieldColor(f);
+    // Uploads from more than one file: each file's lines under its name in the legend
+    const lg = f.upload ? uploadLegend(f, fields) : null;
+    const name = lg ? lg.name : fieldLabel(f);
 
     if (showRawData) {
       traces.push({
+        ...(lg ? lg.group : {}),
         x: xs, y: ys,
         type: 'scatter', mode: 'lines+markers',
-        name: fieldLabel(f),
+        name,
         line: { color, width: showSmoothedData ? 1 : 1.5 },
         marker: { color, size: showSmoothedData ? 2 : 3 },
         opacity: showSmoothedData ? 0.4 : 1,
@@ -975,9 +980,10 @@ async function plotTimeSeries(start, end) {
     // it'd just redraw the raw line under a different name.
     if (showSmoothedData && ys.length >= 3) {
       traces.push({
+        ...(lg ? lg.group : {}),
         x: xs, y: movingAverage(ys, SMOOTHING_WINDOW),
         type: 'scatter', mode: 'lines',
-        name: fieldLabel(f),
+        name,
         line: { color, width: 2.5 },
         yaxis,
         showlegend: true,

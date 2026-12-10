@@ -1728,6 +1728,26 @@
     font-size: 12px;
   }
   .us-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; }
+  /* The format table minimized to one line */
+  .upload-setup.us-min { position: relative; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 7px 12px; }
+  .us-expand, .us-min-name {
+    background: none; border: none; color: var(--text); font: inherit; cursor: pointer; padding: 0;
+  }
+  .us-expand { color: var(--teal); font-size: 13px; width: 16px; }
+  .us-min-name:hover, .us-expand:hover { color: var(--teal); }
+  .us-warn-wrap { display: inline-flex; }   /* its tooltip hangs from the bar, so it fits a phone */
+  .us-warn {
+    background: none; border: none; cursor: help; padding: 0 2px; font-size: 14px; line-height: 1; color: var(--amber, #d29922);
+  }
+  .us-warn-mini { color: var(--amber, #d29922); }
+  .us-gaps {
+    display: none; position: absolute; top: calc(100% - 4px); left: 30px; z-index: 20;
+    width: max-content; max-width: min(440px, calc(100% - 40px));
+    background: var(--bg3); border: 1px solid var(--amber, #d29922); border-radius: 6px;
+    padding: 8px 10px; font-size: 11px; line-height: 1.45; color: var(--text); box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+  }
+  .us-gaps ul { margin: 4px 0 6px; padding-left: 16px; }
+  .us-warn-wrap:hover .us-gaps, .us-warn-wrap:focus-within .us-gaps, .us-warn-wrap.open .us-gaps { display: block; }
   .us-note { color: var(--muted); font-size: 11px; }
   .us-error { color: var(--red); }
   .us-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
