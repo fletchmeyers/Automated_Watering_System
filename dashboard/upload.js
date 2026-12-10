@@ -36,7 +36,7 @@ const UPLOAD_COLORS = ['#ff6b6b', '#4dabf7', '#c38cff', '#ffd43b', '#51cf66', '#
 const DRAW_MAX_POINTS = 6000;
 const PREVIEW_MAX_POINTS = 1500;
 
-let uploadRecords = [];   // as kept in IndexedDB: { id, name, size, text, format, events, colorIndex, added }
+let uploadRecords = [];   // as kept in IndexedDB: { id, name, displayName, size, text, format, events, colors, added }
 let uploadSets = [];      // read from the records: one per run of each file
 let uploadStorageOk = true;
 let uploadView = null;    // the zoomed x range of the Uploads plot, or null for all of it
@@ -1026,13 +1026,13 @@ function buildSets(rec, table) {
         preview = { x: px, xs: kind === 'date' ? msToUploadDisplay(px, subSecond) : px, values, line: ex.line, text: ex.text };
       }
     }
-    const color = (rec.colors && rec.colors[run]) || UPLOAD_COLORS[((rec.colorIndex || 0) + run) % UPLOAD_COLORS.length];
-    const base = rec.name.replace(/\.[^.]+$/, '');
+    const color = (rec.colors && rec.colors[run]) || null;   // none yet: colorNewSets() picks one
+    const base = uploadDisplayName(rec);
     const set = {
       key, rec, run, runs: runs.length, xKind: kind, xTitle, x, xs, fields, states, subSecond,
       stateNames: eventCols.map(([name]) => name), logEvents, preview,
-      color, name: runs.length > 1 ? `${rec.name} · run ${run + 1}` : rec.name,
-      short: (base.length > 16 ? `${base.slice(0, 15)}…` : base) + (runs.length > 1 ? ` r${run + 1}` : ''),
+      color, name: runs.length > 1 ? `${base} · run ${run + 1}` : base,
+      short: (base.length > 22 ? `${base.slice(0, 9).trim()}…${base.slice(-12).trim()}` : base) + (runs.length > 1 ? ` r${run + 1}` : ''),   // both ends: names often differ at the end
       rowsDropped: (b - a) - rows.length, firstLine: table.lineNos ? table.lineNos[a] : null,
     };
     set.autoEvents = fmt.events === false ? [] : detectFlightEvents(set);
@@ -1282,11 +1282,159 @@ async function loadUploadRecords() {
 
 function rebuildUploadSets() {
   uploadSets = [];
+  uploadAutoNames = autoDisplayNames(uploadRecords);
   for (const rec of uploadRecords) {
-    try { uploadSets.push(...buildSets(rec, readTable(rec))); }
-    catch (e) { console.warn('[uploads] could not read', rec.name, e); }
+    try {
+      const sets = colorNewSets(buildSets(rec, readTable(rec)), uploadSets);
+      const missing = sets.filter(s => !(rec.colors && rec.colors[s.run]));
+      if (missing.length) {   // keep the picked colors
+        rec.colors = { ...(rec.colors || {}), ...Object.fromEntries(missing.map(s => [s.run, s.color])) };
+        saveUploadRecord(rec).catch(() => { /* non-fatal */ });
+      }
+      uploadSets.push(...sets);
+    } catch (e) { console.warn('[uploads] could not read', rec.name, e); }
   }
 }
+
+// ── A file's display name ─────────────────────────────────────────────────────
+// File names carry dates, times, rocket names, versions... Each name is split
+// into its words and its date and time (written out the same way for every
+// file: "16 Oct 2025 19:39:44"). Words, dates and times every file shares are
+// left out, so three days of "flight_data_<date>_Foxtrot" show as their dates,
+// and Foxtrot and Sierra from the same day as "Foxtrot" and "Sierra". When the
+// files have nothing in common, each shows its whole name, laid out the same way.
+// A name typed in the format table beats all of this.
+
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function fullYear(y) { return y.length === 2 ? 2000 + Number(y) : Number(y); }
+
+function parseFileName(name) {
+  let rest = String(name || '').replace(/\.[A-Za-z0-9]{1,6}$/, '');
+  let date = null, time = null;
+  const finds = [
+    [/(?<!\d)(\d{4})[-_,.](\d{1,2})[-_,.](\d{1,2})(?!\d)/, m => [Number(m[1]), Number(m[2]), Number(m[3])]],
+    [/(?<!\d)(\d{1,2})[-_ ]?(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[-_ ]?(\d{4}|\d{2})(?!\d)/i,
+     m => [fullYear(m[3]), MONTHS.indexOf(m[2].toLowerCase()) + 1, Number(m[1])]],
+    [/(?<!\d)(\d{1,2})[-_.](\d{1,2})[-_.](\d{4}|\d{2})(?!\d)/, m => [fullYear(m[3]), Number(m[1]), Number(m[2])]],   // US order
+    [/(?<!\d)(20\d{2})(\d{2})(\d{2})(?!\d)/, m => [Number(m[1]), Number(m[2]), Number(m[3])]],
+  ];
+  for (const [re, parts] of finds) {
+    const m = re.exec(rest);
+    if (!m) continue;
+    const [y, mo, d] = parts(m);
+    if (mo < 1 || mo > 12 || d < 1 || d > 31) continue;
+    date = { y, mo, d, at: m.index };
+    rest = `${rest.slice(0, m.index)} \u0001 ${rest.slice(m.index + m[0].length)}`;
+    break;
+  }
+  const tm = /(?<!\d)([01]?\d|2[0-3])[-:.h]([0-5]\d)[-:.m]([0-5]\d)(?!\d)/.exec(rest);
+  if (tm) {
+    time = `${tm[1].padStart(2, '0')}:${tm[2]}:${tm[3]}`;
+    rest = `${rest.slice(0, tm.index)} \u0002 ${rest.slice(tm.index + tm[0].length)}`;
+  }
+  const tokens = [];
+  for (const piece of rest.split(/[\s_,\-]+|(?<=[a-z])(?=[A-Z])|(?<=\d)(?=[A-Za-z]{2,})|(?<=[A-Za-z]{2,})(?=\d)/)) {
+    if (!piece) continue;
+    if (piece === '\u0001') tokens.push({ kind: 'date', key: `d${date.y}-${date.mo}-${date.d}`, text: `${date.d} ${MONTH_NAMES[date.mo - 1]} ${date.y}` });
+    else if (piece === '\u0002') tokens.push({ kind: 'time', key: `t${time}`, text: time });
+    else tokens.push({ kind: 'word', key: `w${piece.toLowerCase()}`, text: piece });
+  }
+  return { tokens, date, time };
+}
+
+// Words joined with spaces; the date and time set apart with " · "
+function joinNameTokens(tokens) {
+  let out = '', prev = null;
+  for (const t of tokens) {
+    const stamp = t.kind !== 'word';
+    if (out) out += prev && (prev.kind !== 'word') === stamp ? ' ' : ' · ';
+    out += t.text;
+    prev = t;
+  }
+  return out;
+}
+
+function autoDisplayNames(recs) {
+  const parsed = recs.map(r => parseFileName(r.name));
+  let shown = parsed.map(p => p.tokens);
+  if (recs.length > 1) {
+    const everywhere = new Set(parsed[0].tokens.map(t => t.key).filter(k => parsed.every(p => p.tokens.some(t => t.key === k))));
+    const trimmed = parsed.map(p => {
+      const kept = p.tokens.filter(t => !everywhere.has(t.key));
+      // Just a number left ("1" of SR_flight_1): keep the word before it ("flight 1")
+      if (kept.length && kept.every(t => t.kind === 'word' && /^\d+$/.test(t.text))) {
+        const at = p.tokens.indexOf(kept[0]);
+        const before = p.tokens.slice(0, at).reverse().find(t => t.kind === 'word' && !/^\d+$/.test(t.text));
+        if (before) kept.unshift(before);
+      }
+      return kept;
+    });
+    // Trimmed only when the files are mostly alike (half or more of each name
+    // shared) and every name keeps something; a mix of files shows them whole
+    const alike = parsed.every(p => p.tokens.filter(t => everywhere.has(t.key)).length * 2 >= p.tokens.length);
+    if (alike && trimmed.every(t => t.length)) shown = trimmed;
+  }
+  const names = shown.map((t, i) => joinNameTokens(t) || recs[i].name);
+  const seen = new Map();
+  return new Map(recs.map((r, i) => {
+    const n = seen.get(names[i]) || 0;
+    seen.set(names[i], n + 1);
+    return [r.id, n ? `${names[i]} (${n + 1})` : names[i]];
+  }));
+}
+
+let uploadAutoNames = new Map();
+function uploadDisplayName(rec) {
+  if (rec.displayName && rec.displayName.trim()) return rec.displayName.trim();
+  if (uploadAutoNames.has(rec.id)) return uploadAutoNames.get(rec.id);
+  return autoDisplayNames([...uploadRecords.filter(r => r.id !== rec.id), rec]).get(rec.id);   // a file not added yet
+}
+
+// What a file's name says, for its tooltip and the format table
+function fileNameFacts(rec) {
+  const p = parseFileName(rec.name);
+  const facts = [];
+  if (p.date) facts.push(`date ${p.tokens.find(t => t.kind === 'date').text}`);
+  if (p.time) facts.push(`time ${p.time}`);
+  const words = p.tokens.filter(t => t.kind === 'word').map(t => t.text).join(' ');
+  if (words) facts.push(`${facts.length ? 'and ' : ''}"${words}"`);
+  return facts.join(', ');
+}
+
+// ── A new file's color ────────────────────────────────────────────────────────
+// Red for the first file and blue for the second, as long as nothing near them
+// is taken; after that, the hue farthest from every file's color and shades.
+// A removed file's color is free again.
+
+function hueGap(a, b) { const d = Math.abs(a - b) % 360; return d > 180 ? 360 - d : d; }
+
+function familyHues(color) {
+  const [, sat] = hexToHsl(color);
+  return sat < 15 ? [] : uploadShades(color).slice(0, 3).map(c => hexToHsl(c)[0]);
+}
+
+function pickUploadColor(used) {
+  const hues = used.filter(Boolean).flatMap(familyHues);
+  if (!hues.length) return UPLOAD_COLORS[0];
+  const room = h => Math.min(...hues.map(u => hueGap(h, u)));
+  for (const c of UPLOAD_COLORS.slice(0, 2)) if (room(hexToHsl(c)[0]) >= 45) return c;
+  let best = 0, bestRoom = -1;
+  for (let h = 0; h < 360; h += 2) { const r = room(h); if (r > bestRoom) { best = h; bestRoom = r; } }
+  return hslToHex(best, 85, best >= 40 && best <= 190 ? 58 : 66);   // greens and yellows look brighter
+}
+
+// Runs without a color yet (a new file) get one, after every color in use
+function colorNewSets(sets, others) {
+  const used = others.map(s => s.color);
+  for (const set of sets) {
+    if (!set.color) set.color = pickUploadColor(used);
+    used.push(set.color);
+  }
+  return sets;
+}
+
 
 function uploadSetByKey(key) { return uploadSets.find(s => s.key === key); }
 function uploadFields() { return uploadSets.flatMap(s => s.fields); }
@@ -1348,7 +1496,7 @@ function buildUploadPicker() {
         <span class="field-group-name upload-name">
           <input type="color" class="upload-color" value="${set.color}" title="This file's color"
                  onchange="setUploadColor('${set.key}', this.value)">
-          <span title="${uploadEsc(set.name)}">${uploadEsc(set.name)}</span>
+          <span title="${uploadEsc(`${set.rec.name}${fileNameFacts(set.rec) ? `\n(${fileNameFacts(set.rec)})` : ''}`)}">${uploadEsc(set.name)}</span>
         </span>${chips}
         <span class="upload-actions">
           <button type="button" class="action-btn" onclick="openUploadEvents('${set.key}')"
@@ -1717,7 +1865,6 @@ async function nextUpload() {
   const f = uploadQueue.shift();
   if (!f) { uploadEditing = null; renderUploadSetupMin(); return; }
   const rec = { id: newUploadId(), name: f.name, size: f.size, text: f.text, format: {}, events: {},
-                colorIndex: uploadSets.length,   // the next color after every row so far (runs included)
                 added: new Date().toISOString() };
   let table;
   try { table = readTable(rec); }
@@ -1759,7 +1906,8 @@ async function nextUpload() {
 }
 
 async function addUploadRecord(rec) {
-  uploadRecords = uploadRecords.filter(r => r.id !== rec.id).concat(rec);
+  const at = uploadRecords.findIndex(r => r.id === rec.id);   // an edited file keeps its place
+  if (at >= 0) uploadRecords[at] = rec; else uploadRecords.push(rec);
   await saveUploadRecord(rec);
   rebuildUploadSets();
   // Pick a few of a new file's fields when nothing is picked yet
@@ -1814,7 +1962,7 @@ function openUploadSetup(rec, table, base, existing) {
   }
   const fmt = guessFormat(table, base);
   rec.format = fmt;
-  uploadEditing = { rec, table, fmt, existing };
+  uploadEditing = { rec, table, fmt, existing, opened: existing ? editingState(rec) : null };
   renderUploadSetup();
   document.getElementById('upload-setup').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
@@ -1899,7 +2047,7 @@ function renderUploadSetup() {
 
   // What this format makes of the file
   let sets = [], error = '';
-  try { sets = buildSets({ ...rec, format: fmt }, table); } catch (e) { error = e.message; }
+  try { sets = colorNewSets(buildSets({ ...rec, format: fmt }, table), uploadSets.filter(o => o.rec.id !== rec.id)); } catch (e) { error = e.message; }
   const resets = sets.length > 1 ? sets.length - 1 : 0;
   const resetsHtml = (resets || fmt.resets === 'join') ? `
     <div class="us-row">
@@ -1933,9 +2081,15 @@ function renderUploadSetup() {
   el.classList.remove('us-min');
   el.innerHTML = `
     <div class="us-head">
-      ${existing ? `<button type="button" class="us-expand" onclick="cancelUploadSetup()" aria-expanded="true" title="Minimize (changes not saved are dropped)">▾</button>` : ''}
-      <strong>${existing ? 'Format of' : 'Reading'} ${uploadEsc(rec.name)}</strong>
+      ${existing ? `<button type="button" class="us-expand" onclick="minimizeUploadSetup()" aria-expanded="true" title="Minimize">▾</button>` : ''}
+      ${formatTableTitle(existing ? rec.id : null)}
+      ${existing ? '' : `<span class="us-note">new file: <strong>${uploadEsc(rec.name)}</strong></span>`}
       <span class="us-note">${lineCount.toLocaleString()} ${isText ? 'lines' : 'rows'}${uploadQueue.length ? ` · ${uploadQueue.length} more file${uploadQueue.length > 1 ? 's' : ''} after this` : ''}</span>
+    </div>
+    <div class="us-row us-name-row">
+      <label>Display name <input id="us-dispname" value="${uploadEsc(rec.displayName || '')}" placeholder="${uploadEsc(autoNameFor(rec))}"
+        onchange="usSetName(this.value)" title="The name on the file's row, the legend and the events. Empty: made from the file name"></label>
+      <span class="us-note">File: <code>${uploadEsc(rec.name)}</code>${fileNameFacts(rec) ? ` · its name holds ${uploadEsc(fileNameFacts(rec))}` : ''}</span>
     </div>
     <p class="us-note">Check how the file is read: the preview at the bottom updates as you change things.
       Save the format file to skip these questions next time (upload it together with the data).</p>
@@ -1996,7 +2150,7 @@ function renderUploadSetup() {
 function refreshUploadPreview() {
   const { rec, table, fmt } = uploadEditing;
   let sets = [];
-  try { sets = buildSets({ ...rec, format: fmt }, table); } catch (e) { /* shown on the next full render */ }
+  try { sets = colorNewSets(buildSets({ ...rec, format: fmt }, table), uploadSets.filter(o => o.rec.id !== rec.id)); } catch (e) { /* shown on the next full render */ }
   drawUploadPreview(sets);
 }
 
@@ -2095,6 +2249,45 @@ function cancelUploadSetup() {
   nextUpload();
 }
 
+// The table's title, and with several files a dropdown to switch between them
+function formatTableTitle(currentId) {
+  if (uploadRecords.length < 2 || !currentId) return '<strong class="us-title">Format Table</strong>';
+  const opts = uploadRecords.map(r => `<option value="${r.id}"${r.id === currentId ? ' selected' : ''}>${uploadEsc(uploadDisplayName(r))}${(r.formatGaps || []).length ? ' ⚠' : ''}</option>`).join('');
+  return `<strong class="us-title">Format Tables</strong>
+    <select class="us-file-select" onchange="usSwitchFile(this.value)" aria-label="Which file's format">${opts}</select>`;
+}
+
+function editingState(rec) { return JSON.stringify([rec.format, rec.displayName || '']); }
+
+function minimizeUploadSetup() {
+  if (uploadEditing && uploadEditing.existing && uploadEditing.opened !== editingState(uploadEditing.rec)
+      && !confirm('Minimize without saving your changes to this format?')) return;
+  cancelUploadSetup();
+}
+
+function usSwitchFile(id) {
+  if (uploadEditing) {
+    if (uploadEditing.opened !== editingState(uploadEditing.rec)
+        && !confirm(`Switch files without saving your changes to ${uploadDisplayName(uploadEditing.rec)}?`)) {
+      renderUploadSetup();   // put the dropdown back
+      return;
+    }
+    uploadEditing = null;
+  }
+  editUploadFormat(id);
+}
+
+// The name the file would get on its own (shown when no name is typed)
+function autoNameFor(rec) {
+  return uploadAutoNames.has(rec.id) ? uploadAutoNames.get(rec.id)
+    : autoDisplayNames([...uploadRecords.filter(r => r.id !== rec.id), rec]).get(rec.id);
+}
+
+function usSetName(value) {
+  uploadEditing.rec.displayName = String(value || '').trim();
+  renderUploadSetup();
+}
+
 // When no file is being set up, the format table stays minimized to one line
 // for the last file added or opened: click it to change that file's format.
 let uploadSetupFor = null;   // record id
@@ -2107,9 +2300,13 @@ function renderUploadSetupMin() {
   const gaps = rec.formatGaps || [];
   el.hidden = false;
   el.classList.add('us-min');
+  const several = uploadRecords.length > 1;
   el.innerHTML = `
     <button type="button" class="us-expand" onclick="editUploadFormat('${rec.id}')" aria-expanded="false" title="Open the format table">▸</button>
-    <button type="button" class="us-min-name" onclick="editUploadFormat('${rec.id}')">Format of <strong>${uploadEsc(rec.name)}</strong></button>
+    <button type="button" class="us-min-name" onclick="editUploadFormat('${rec.id}')">${several ? 'Format Tables' : 'Format Table'}</button>
+    ${several ? `<select class="us-file-select" onchange="editUploadFormat(this.value)" aria-label="Open the format of">${uploadRecords.map(r =>
+        `<option value="${r.id}"${r.id === rec.id ? ' selected' : ''}>${uploadEsc(uploadDisplayName(r))}${(r.formatGaps || []).length ? ' ⚠' : ''}</option>`).join('')}</select>`
+      : `<span class="us-min-file">${uploadEsc(uploadDisplayName(rec))}</span>`}
     ${gaps.length ? uploadGapsWarning(gaps) : ''}
     <span class="us-note">${rec.formatFrom ? `read with ${uploadEsc(rec.formatFrom)} · ` : ''}open it to change the columns, x axis or events</span>`;
 }
