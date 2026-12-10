@@ -943,13 +943,25 @@ belongs to one browser on one device. A private window doesn't keep them,
 and the tab says so.
 
 Each file gets its own row in the field picker, tinted in its own colour
-the way a node is: red for the first file, blue for the second, then
-purple, yellow and green. The file's fields are drawn in shades of its
+the way a node is: red for the first file, blue for the second, and after
+that the colour farthest round the colour wheel from every colour in use (a
+removed file's colour is free again). The file's fields are drawn in shades of its
 colour (the first file's in red, orange and pink; the second's in blue,
 teal-green and indigo), and its events in the colour itself, so a line or
 an event reads as belonging to its file. With more than one file plotted,
 the legend lists each file's fields under the file's name. The dot beside
-the name changes the colour, and its fields' shades follow. Its buttons:
+the name changes the colour, and its fields' shades follow.
+
+Each file shows a **display name** made from its file name. Dates are
+written out the same way for every file (`30Jun25`, `2025,10,16` and
+`10-16-25` all become "16 Oct 2025"), and words, dates and times that every
+file shares are left out when the files are mostly alike: three days of
+`flight_data_<date>_Foxtrot` show as their dates, and Foxtrot and Sierra
+from the same day as "Foxtrot" and "Sierra". A mix of unrelated files shows
+each whole name. Hovering over the name shows the file name and what's in it.
+Type your own in the Format Table's **Display name** box.
+
+Its buttons:
 
 - **⚑ Events**: the flight events marked on the plot (see below).
 - **✎ Format**: how the file is read (the same editor as when it was added).
@@ -962,10 +974,11 @@ the name changes the colour, and its fields' shades follow. Its buttons:
 ### How a file is read: its format
 
 When a file arrives, the page guesses how to read it and shows the guess
-in the format table, with a preview plot to check. Once the file is added,
-the table minimizes to one line (**▸ Format of** the file) above the field
-picker: click it to change something after exploring the plot, and ▾ to
-minimize it again. The guess is meant for any logger's file (a rocket's, or
+in the **Format Table**, with a preview plot to check. Once the file is
+added, the table minimizes to one line above the field picker: click it to
+change something after exploring the plot, and ▾ to minimize it again. With
+several files it's **Format Tables**, with a dropdown to pick the file
+(switching with unsaved changes asks first). The guess is meant for any logger's file (a rocket's, or
 a car's temperature log):
 
 - **The layout.** Either one line of values per reading, or a reading
