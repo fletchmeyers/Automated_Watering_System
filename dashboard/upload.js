@@ -23,7 +23,10 @@ const UPLOAD_TAB_KEY = 'gardenAnalysisTab';
 const UPLOAD_FORMATS_KEY = 'gardenUploadFormats';     // signature -> format
 const UPLOAD_SELECTED_KEY = 'gardenUploadSelected';   // the Uploads tab's picked fields
 const UPLOAD_DB_NAME = 'garden-uploads';
-const UPLOAD_COLORS = ['#ffa657', '#79c0ff', '#d2a8ff', '#f2cc60', '#ff7b72', '#56d4dd', '#7ee787', '#e6edf3'];
+// Each file has a color (its row, its events) and its fields get shades of it,
+// so a line reads as belonging to its file. Red and blue first: their shades
+// lean toward yellow (orange; teal-green) and away (pink; indigo), never meeting.
+const UPLOAD_COLORS = ['#ff6b6b', '#4dabf7', '#c38cff', '#ffd43b', '#51cf66', '#ced4da'];
 
 // Drawing more points than this per line makes the plot slow (rocket logs
 // run to hundreds of thousands); more are thinned for drawing only, keeping
@@ -1350,7 +1353,7 @@ function buildUploadPicker() {
         <span class="upload-actions">
           <button type="button" class="action-btn" onclick="openUploadEvents('${set.key}')"
                   title="Flight events on this ${set.runs > 1 ? 'run' : 'file'}: launch, apogee, chutes, landing">⚑ Events${n ? ` (${n})` : ''}</button>
-          <button type="button" class="action-btn" onclick="editUploadFormat('${set.rec.id}')" title="How this file is read: columns, labels, units, x axis">✎ Format</button>
+          <button type="button" class="action-btn" onclick="editUploadFormat('${set.rec.id}')" title="${(set.rec.formatGaps || []).length ? uploadEsc(`The format leaves out: ${set.rec.formatGaps.join('; ')}`) : 'How this file is read: columns, labels, units, x axis'}">✎ Format${(set.rec.formatGaps || []).length ? ' <span class="us-warn-mini">⚠</span>' : ''}</button>
           <button type="button" class="action-btn" onclick="downloadUploadSet('${set.key}')" title="Save this ${set.runs > 1 ? 'run' : 'file'} as a CSV: every column, as read here (messages and garbled lines left out)">⤓ CSV</button>
           <button type="button" class="action-btn action-red" onclick="removeUpload('${set.rec.id}')" title="Remove this file from this browser">✕</button>
         </span>
@@ -1402,9 +1405,65 @@ async function setUploadColor(setKey, color) {
   set.rec.colors = { ...(set.rec.colors || {}), [set.run]: color };
   await saveUploadRecord(set.rec);
   set.color = color;
-  const row = document.querySelector(`.upload-group[data-set="${setKey}"]`);
-  if (row) row.style.setProperty('--node-color', color);
-  if (lastMultiAxis) drawMultiAxis();
+  // Its fields take shades of the new color (unless you picked one for a field)
+  for (const f of set.fields) if (!chosenFieldColors[f.id]) pickedColors.delete(f.id);
+  buildUploadPicker();
+  if (lastMultiAxis) runAnalysisPlot();
+}
+
+// ── A file's color family ─────────────────────────────────────────────────────
+
+function hexToHsl(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex || '');
+  const n = m ? parseInt(m[1], 16) : 0x888888;
+  const r = (n >> 16) / 255, g = ((n >> 8) & 255) / 255, b = (n & 255) / 255;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), l = (max + min) / 2;
+  if (max === min) return [0, 0, l * 100];
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  const h = max === r ? (g - b) / d + (g < b ? 6 : 0) : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return [h * 60, s * 100, l * 100];
+}
+
+function hslToHex(h, s, l) {
+  h = ((h % 360) + 360) % 360; s = Math.max(0, Math.min(100, s)) / 100; l = Math.max(0, Math.min(100, l)) / 100;
+  const k = n => (n + h / 30) % 12, a = s * Math.min(l, 1 - l);
+  const f = n => Math.round(255 * (l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1))));
+  return `#${[f(0), f(8), f(4)].map(v => v.toString(16).padStart(2, '0')).join('')}`;
+}
+
+// The file's color first (it matches the file's row and events), then shades:
+// toward yellow, away from it, and lighter versions of the three.
+const shadeCache = new Map();
+function uploadShades(base) {
+  if (shadeCache.has(base)) return shadeCache.get(base);
+  const [h, s, l] = hexToHsl(base);
+  const toward = ((55 - h + 540) % 360) - 180;            // signed, the short way round to yellow
+  const dir = Math.abs(toward) < 12 ? 1 : Math.sign(toward);
+  const step = Math.abs(toward) < 12 ? 30 : Math.min(55, Math.max(25, Math.abs(toward) * 0.6));
+  const lighter = l < 72 ? 16 : -18;
+  const out = [base, hslToHex(h + dir * step, s, l), hslToHex(h - dir * 28, s, l + 4),
+               hslToHex(h, s - 10, l + lighter), hslToHex(h + dir * step, s - 10, l + lighter),
+               hslToHex(h - dir * 28, s - 10, l + lighter)];
+  shadeCache.set(base, out);
+  return out;
+}
+
+// With fields from more than one file plotted, a field's legend entry sits
+// under its file's name (in the file's color) rather than carrying the name itself.
+function uploadLegend(f, fields) {
+  const set = uploadFieldSet(f);
+  if (!set || new Set(fields.map(o => o.upload)).size < 2) return null;
+  return { name: chipLabel(f),
+           group: { legendgroup: set.key, legendgrouptitle: { text: uploadEsc(set.name), font: { color: set.color, size: 12 } } } };
+}
+
+// A picked field's color: the first shade of its file's color that no other
+// picked field of that file has.
+function uploadFieldColor(f, used) {
+  const set = uploadFieldSet(f);
+  const shades = uploadShades(set ? set.color : UPLOAD_COLORS[0]);
+  return shades.find(c => !used.has(c)) || shades[used.size % shades.length];
 }
 
 // ── The data the modes plot ───────────────────────────────────────────────────
@@ -1529,6 +1588,8 @@ function uploadDecorate(traces, layout) {
   uploadThinned = false;
   const kind = uploadSelectionKind();
   layout.xaxis = { ...layout.xaxis, type: kind === 'date' ? 'date' : 'linear', title: { text: uploadXTitle() } };
+  // Clicking a legend entry hides that line, not its whole file
+  if (traces.some(t => t.legendgroup)) layout.legend = { ...(layout.legend || {}), groupclick: 'toggleitem' };
   traces.forEach((t, k) => {
     if (!t.x || t.x.length <= DRAW_MAX_POINTS) return;
     let a = 0, b = t.x.length;
@@ -1571,7 +1632,8 @@ function eventShapes(sets, traces) {
       }
       annotations.push({ x: toAxis(mid), y: 1, xref: 'x', yref: 'paper', showarrow: false, textangle: -90,
                          xanchor: 'right', yanchor: 'top', font: { size: 10, color: set.color },
-                         text: uploadEsc(e.name + (e.source === 'estimate' ? ' (est.)' : '') + (multi ? ` · ${set.short}` : '')) });
+                         text: uploadEsc(e.name + (e.source === 'estimate' ? ' (est.)' : '')),
+                         hovertext: multi ? uploadEsc(set.name) : undefined });
     }
   }
   annotations.sort((a, b) => (typeof a.x === 'number' ? a.x - b.x : String(a.x).localeCompare(String(b.x))));
@@ -1617,6 +1679,7 @@ function uploadAfterDraw(gd) {
 let uploadQueue = [];
 let uploadEditing = null;   // { rec, table, fmt, existing }
 let uploadBatchFormat = null;
+let uploadBatchName = '';
 
 async function onUploadFiles(fileList) {
   const files = [...fileList];
@@ -1638,6 +1701,7 @@ async function onUploadFiles(fileList) {
     if (parsed && isFormatFile(parsed)) {
       (parsed.formats || []).forEach(({ signature, format }) => { if (signature && format) rememberFormat(signature, format); });
       if (parsed.formats && parsed.formats[0]) uploadBatchFormat = parsed.formats[0].format;
+      uploadBatchName = f.name;
       showAnalysisStatus(`Loaded the format "${parsed.name || f.name}": files with the same columns will be read with it.`);
     } else {
       data.push(f);
@@ -1651,7 +1715,7 @@ function newUploadId() { return `${Date.now().toString(36)}${Math.random().toStr
 
 async function nextUpload() {
   const f = uploadQueue.shift();
-  if (!f) { uploadEditing = null; return; }
+  if (!f) { uploadEditing = null; renderUploadSetupMin(); return; }
   const rec = { id: newUploadId(), name: f.name, size: f.size, text: f.text, format: {}, events: {},
                 colorIndex: uploadSets.length,   // the next color after every row so far (runs included)
                 added: new Date().toISOString() };
@@ -1665,18 +1729,33 @@ async function nextUpload() {
   const embedded = table.layout && table.layout.embedded;
   const known = embedded ? null : matchingFormat(rec);
   const own = table.ownExport || (table.names[0] || '').startsWith('time (Pi');
-  if (embedded || known || own) {
-    const base = embedded || known || {};
+  // A format file uploaded alongside that wasn't made for this layout: used
+  // anyway when some of its columns are this file's (the rest is guessed)
+  let batch = null;
+  if (!embedded && !known && !own && uploadBatchFormat) {
+    try {
+      const t = readTable({ ...rec, format: parseOptions(uploadBatchFormat) });
+      if (Object.keys(uploadBatchFormat.columns || {}).some(n => t.names.includes(n))) batch = uploadBatchFormat;
+    } catch (e) { /* doesn't fit */ }
+  }
+  if (embedded || known || own || batch) {
+    const base = embedded || known || batch || {};
     rec.format = parseOptions(base);
     try { table = readTable(rec); } catch (e) { /* keep the first reading */ }
     rec.format = guessFormat(table, base);
     if (embedded && embedded.savedEvents) rec.events = embedded.savedEvents;
     rec.format.signature = tableSignature(table);
+    rec.formatFrom = embedded ? 'the format saved in the file' : own ? ''
+      : uploadBatchFormat ? `the format file ${uploadBatchName}` : `the format${base.name ? ` "${base.name}"` : ''} saved in this browser`;
+    rec.formatGaps = embedded || own ? [] : formatGaps(table, rec.format, base, !!known);
+    uploadSetupFor = rec.id;
     await addUploadRecord(rec);
-    showAnalysisStatus(`Added ${f.name}${known ? `, read with the saved format${known.name ? ` "${known.name}"` : ''}` : ''}. ✎ Format changes how it's read.`);
+    showAnalysisStatus(`Added ${f.name}${rec.formatFrom ? `, read with ${rec.formatFrom}` : ''}.${rec.formatGaps.length ? ' ⚠ The format leaves some things out: hover the ⚠ on the format bar.' : ''}`,
+                       rec.formatGaps.length ? 'warn' : false);
     return nextUpload();
   }
-  openUploadSetup(rec, table, uploadBatchFormat || {}, false);
+  if (uploadBatchFormat) showAnalysisStatus(`The format file doesn't fit ${f.name} (none of its columns are there): set it up below.`, 'warn');
+  openUploadSetup(rec, table, {}, false);
 }
 
 async function addUploadRecord(rec) {
@@ -1701,6 +1780,9 @@ async function removeUpload(id) {
   await deleteUploadRecord(id);
   rebuildUploadSets();
   closeUploadEvents();
+  if (uploadEditing && uploadEditing.rec.id === id) uploadEditing = null;
+  if (uploadSetupFor === id) uploadSetupFor = null;
+  renderUploadSetupMin();
   buildUploadPicker();
   renderUploadBar();
   plotUploadsOrHint();
@@ -1717,6 +1799,8 @@ function plotUploadsOrHint() {
 function editUploadFormat(id) {
   const rec = uploadRecords.find(r => r.id === id);
   if (!rec) return;
+  if (uploadEditing && !uploadEditing.existing) { showAnalysisStatus(`Finish setting up ${uploadEditing.rec.name} first (Add or Cancel).`, 'warn'); return; }
+  uploadSetupFor = id;
   closeUploadEvents();
   const draft = { ...rec, format: { ...rec.format } };
   let table;
@@ -1779,16 +1863,21 @@ function renderUploadSetup() {
     }
     return out.join(', ');
   };
-  const roles = [['value', 'a value to plot'], ['x', 'the x axis'], ['events', 'flight states'], ['skip', 'skip']];
+  // A text column on the y axis (states like ON_PAD, BOOST) is drawn as events: where its value changes
+  const roles = [['x', 'x axis'], ['value', 'y axis'], ['skip', 'skip']];
   const rows = table.names.map((name, i) => {
     const c = fmt.columns[name] || { role: 'skip', label: name, unit: '' };
+    const shown = c.role === 'events' ? 'value' : c.role;
+    const cells = c.role === 'events'
+      ? `<td colspan="2" class="us-note">text: marked where it changes, as events</td>`
+      : `<td><input class="us-label" value="${uploadEsc(c.label)}" onchange="usSetColumn(${i}, 'label', this.value)"${c.role === 'value' ? '' : ' disabled'}></td>
+      <td><input class="us-unit" list="us-units" value="${uploadEsc(c.unit)}" onchange="usSetColumn(${i}, 'unit', this.value)"${c.role === 'value' ? '' : ' disabled'}></td>`;
     return `<tr data-col="${uploadEsc(name)}">
       <td class="us-colname" title="${uploadEsc(name)}">${uploadEsc(name)}<span class="us-kind">${table.kinds[i]}</span></td>
       <td class="us-sample">${uploadEsc(sample(i))}</td>
       <td><select class="us-role" onchange="usSetRole(${i}, this.value)">${roles.map(([v, t]) =>
-        `<option value="${v}"${c.role === v ? ' selected' : ''}>${t}</option>`).join('')}</select></td>
-      <td><input class="us-label" value="${uploadEsc(c.label)}" onchange="usSetColumn(${i}, 'label', this.value)"${c.role === 'value' ? '' : ' disabled'}></td>
-      <td><input class="us-unit" list="us-units" value="${uploadEsc(c.unit)}" onchange="usSetColumn(${i}, 'unit', this.value)"${c.role === 'value' ? '' : ' disabled'}></td>
+        `<option value="${v}"${shown === v ? ' selected' : ''}>${t}</option>`).join('')}</select></td>
+      ${cells}
     </tr>`;
   }).join('');
 
@@ -1820,7 +1909,7 @@ function renderUploadSetup() {
     </div>` : '';
   const evSource = sets.length && sets[0].autoEvents.length
     ? `found: ${sets[0].autoEvents.map(e => e.name + (e.source === 'estimate' ? ' (est.)' : '')).join(', ')}`
-    : 'none found: no flight-state column, or no altitude column to estimate them from';
+    : "none found (they come from a text column of states, or are estimated from a flight's altitude)";
   const empty = !error && !sets.some(s => s.x.length);
   const summary = error ? `<span class="us-error">${uploadEsc(error)}</span>`
     : empty ? `<span class="us-error">No readings found in this file. If they're there, try another layout or separator above; otherwise Cancel.</span>`
@@ -1841,8 +1930,10 @@ function renderUploadSetup() {
     </div>` : '';
 
   el.hidden = false;
+  el.classList.remove('us-min');
   el.innerHTML = `
     <div class="us-head">
+      ${existing ? `<button type="button" class="us-expand" onclick="cancelUploadSetup()" aria-expanded="true" title="Minimize (changes not saved are dropped)">▾</button>` : ''}
       <strong>${existing ? 'Format of' : 'Reading'} ${uploadEsc(rec.name)}</strong>
       <span class="us-note">${lineCount.toLocaleString()} ${isText ? 'lines' : 'rows'}${uploadQueue.length ? ` · ${uploadQueue.length} more file${uploadQueue.length > 1 ? 's' : ''} after this` : ''}</span>
     </div>
@@ -1867,7 +1958,7 @@ function renderUploadSetup() {
         <input id="us-missing" class="us-missing" value="${uploadEsc(fmt.missing === 'auto' ? (table.missing ? String(table.missing.value) : '') : fmt.missing)}" placeholder="none" onchange="usSetParse('missing', this.value)"></label>
     </div>
     <pre class="us-raw">${raw}</pre>
-    <p class="us-note"><span class="us-key us-l-header">header</span> <span class="us-key us-l-units">units</span> <span class="us-key us-l-data">readings</span> <span class="us-key us-l-mark">launch command</span> <span class="us-key us-l-extra">reading before the data</span> <span class="us-key us-l-skip">skipped</span>${table.skippedLines ? ` · ${table.skippedLines.toLocaleString()} line${table.skippedLines === 1 ? '' : 's'} skipped: messages, prompts, notes, and lines garbled or cut short` : ''}${table.oddRows ? ` · ${table.oddRows.toLocaleString()} short row${table.oddRows === 1 ? '' : 's'} read as far as ${table.oddRows === 1 ? 'it goes' : 'they go'}` : ''}${table.missing && table.missing.count ? ` · ${table.missing.count.toLocaleString()} readings of ${table.missing.value} left as gaps` : ''}</p>` : ''}
+    <p class="us-note"><span class="us-key us-l-header">header</span> <span class="us-key us-l-units">units</span> <span class="us-key us-l-data">readings</span>${(table.markers || []).length ? ' <span class="us-key us-l-mark">launch command</span>' : ''}${(table.extras || []).length ? ' <span class="us-key us-l-extra">reading before the data</span>' : ''} <span class="us-key us-l-skip">skipped</span>${table.skippedLines ? ` · ${table.skippedLines.toLocaleString()} line${table.skippedLines === 1 ? '' : 's'} skipped: messages, prompts, notes, and lines garbled or cut short` : ''}${table.oddRows ? ` · ${table.oddRows.toLocaleString()} short row${table.oddRows === 1 ? '' : 's'} read as far as ${table.oddRows === 1 ? 'it goes' : 'they go'}` : ''}${table.missing && table.missing.count ? ` · ${table.missing.count.toLocaleString()} readings of ${table.missing.value} left as gaps` : ''}</p>` : ''}
     ${extrasHtml}
     <div class="us-cols-wrap"><table class="us-cols">
       <thead><tr><th>Column</th><th>First values</th><th>Use as</th><th>Label</th><th>Unit</th></tr></thead>
@@ -1884,7 +1975,7 @@ function renderUploadSetup() {
     </div>
     ${resetsHtml}
     <div class="us-row">
-      <label><input type="checkbox" id="us-events" ${fmt.events !== false ? 'checked' : ''} onchange="usSet('events', this.checked)"> Mark flight events</label>
+      <label><input type="checkbox" id="us-events" ${fmt.events !== false ? 'checked' : ''} onchange="usSet('events', this.checked)"> Mark events</label>
       <span class="us-note">${fmt.events !== false ? uploadEsc(evSource) : 'off'}</span>
     </div>
     <div class="us-row">
@@ -1916,16 +2007,17 @@ function drawUploadPreview(sets) {
   const set = sets[0];
   if (!set) { Plotly.purge(el); return; }
   const fields = set.fields.slice(0, 4);
+  const shades = uploadShades(set.color);
   fields.forEach((f, k) => {
     const xs = [], ys = [];
     for (let i = 0; i < set.x.length; i++) if (Number.isFinite(f.values[i])) { xs.push(set.xs[i]); ys.push(f.values[i]); }
     const thin = xs.length > PREVIEW_MAX_POINTS ? thinPoints(xs, ys, PREVIEW_MAX_POINTS) : { x: xs, y: ys };
     traces.push({ ...thin, type: 'scatter', mode: 'lines', name: uploadEsc(f.label + (f.unit ? ` (${f.unit})` : '')),
-                  line: { color: FIELD_COLORS[k % FIELD_COLORS.length], width: 1.5 }, yaxis: k ? `y${k + 1}` : 'y' });
+                  line: { color: shades[k % shades.length], width: 1.5 }, yaxis: k ? `y${k + 1}` : 'y' });
     const v = set.preview && set.preview.values[f.id];
     if (Number.isFinite(v)) {
       traces.push({ x: [set.preview.xs], y: [v], type: 'scatter', mode: 'markers', showlegend: false, yaxis: k ? `y${k + 1}` : 'y',
-                    marker: { color: FIELD_COLORS[k % FIELD_COLORS.length], size: 9, symbol: 'diamond-open', line: { width: 2 } } });
+                    marker: { color: shades[k % shades.length], size: 9, symbol: 'diamond-open', line: { width: 2 } } });
     }
   });
   const layout = {
@@ -1966,8 +2058,9 @@ function usSet(key, value, rerender = true) {
 function usSetRole(i, role) {
   const { table, fmt } = uploadEditing;
   const name = table.names[i];
+  if (role === 'value' && table.kinds[i] === 'text') role = 'events';
   if (role === 'x') {
-    for (const c of Object.values(fmt.columns)) if (c.role === 'x') c.role = table.kinds[i] === 'num' ? 'value' : 'skip';
+    for (const [n, c] of Object.entries(fmt.columns)) if (c.role === 'x') c.role = table.kinds[table.names.indexOf(n)] === 'num' ? 'value' : 'skip';
     fmt.x = { ...fmt.x, ...guessX(table, i) };
   } else if (fmt.columns[name].role === 'x') {
     fmt.x = { ...fmt.x, column: null, kind: 'row' };
@@ -1998,9 +2091,59 @@ function usSetX(key, value) {
 }
 
 function cancelUploadSetup() {
-  document.getElementById('upload-setup').hidden = true;
   uploadEditing = null;
   nextUpload();
+}
+
+// When no file is being set up, the format table stays minimized to one line
+// for the last file added or opened: click it to change that file's format.
+let uploadSetupFor = null;   // record id
+
+function renderUploadSetupMin() {
+  const el = document.getElementById('upload-setup');
+  if (!el || uploadEditing) return;
+  const rec = uploadRecords.find(r => r.id === uploadSetupFor) || uploadRecords[uploadRecords.length - 1];
+  if (!rec || analysisTab !== 'uploads') { el.hidden = true; el.classList.remove('us-min'); el.innerHTML = ''; return; }
+  const gaps = rec.formatGaps || [];
+  el.hidden = false;
+  el.classList.add('us-min');
+  el.innerHTML = `
+    <button type="button" class="us-expand" onclick="editUploadFormat('${rec.id}')" aria-expanded="false" title="Open the format table">▸</button>
+    <button type="button" class="us-min-name" onclick="editUploadFormat('${rec.id}')">Format of <strong>${uploadEsc(rec.name)}</strong></button>
+    ${gaps.length ? uploadGapsWarning(gaps) : ''}
+    <span class="us-note">${rec.formatFrom ? `read with ${uploadEsc(rec.formatFrom)} · ` : ''}open it to change the columns, x axis or events</span>`;
+}
+
+// The ⚠ beside a format with something left out: hover (or tap) for what
+function uploadGapsWarning(gaps) {
+  return `<span class="us-warn-wrap">
+      <button type="button" class="us-warn" aria-label="What the format leaves out" onclick="this.parentElement.classList.toggle('open')">⚠</button>
+      <span class="us-gaps" role="tooltip"><strong>The format leaves out:</strong><ul>${gaps.map(g => `<li>${uploadEsc(g)}</li>`).join('')}</ul>
+        Anything left out was guessed. Open the format to check it, then save a new format file.</span>
+    </span>`;
+}
+
+// What a format (from a format file, or remembered) doesn't say about this file
+function formatGaps(table, fmt, base, matched) {
+  const gaps = [];
+  const list = names => (names.length > 4 ? `${names.slice(0, 4).join(', ')} and ${names.length - 4} more` : names.join(', '));
+  const label = n => (fmt.columns[n] || {}).label || n;
+  if (!matched) gaps.push("this file's layout: it was made for a file with other columns, so only the parts that fit were used");
+  const described = base.columns || {};
+  const notDescribed = table.names.filter(n => !described[n]);
+  if (notDescribed.length && notDescribed.length < table.names.length) gaps.push(`what ${notDescribed.length === 1 ? 'this column is' : 'these columns are'}: ${list(notDescribed)}`);
+  else if (notDescribed.length) gaps.push('what any of the columns are');
+  if (!(base.x && base.x.column)) {
+    gaps.push(fmt.x.column ? `the x axis (guessed: ${label(fmt.x.column)})` : 'the x axis (plotted against the row number)');
+  }
+  const unnamed = table.names.filter(n => (fmt.columns[n] || {}).role === 'value' && /^col \d+$/.test(n) && label(n) === n);
+  if (unnamed.length) gaps.push(`names for ${list(unnamed)}`);
+  const ex = table.extras && table.extras[0];
+  const left = ex ? ex.values.length - (fmt.extraMap || []).filter(Boolean).length : 0;
+  if (ex && left > 0) {
+    gaps.push(`a column for ${left === ex.values.length ? 'the values' : `${left} of the ${ex.values.length} values`} on line ${ex.line} (a reading before the data)`);
+  }
+  return gaps;
 }
 
 async function finishUploadSetup() {
@@ -2008,12 +2151,14 @@ async function finishUploadSetup() {
   fmt.signature = tableSignature(table);
   if (table.layout && table.layout.delimiter) fmt.delimiter = table.layout.delimiter;
   rec.format = fmt;
+  rec.formatGaps = [];          // you've looked it over
+  rec.formatFrom = '';
+  uploadSetupFor = rec.id;
   rememberFormat(fmt.signature, fmt);
   if (existing) {
     const old = uploadRecords.find(r => r.id === rec.id);
     if (old && JSON.stringify(old.format.x) !== JSON.stringify(fmt.x)) rec.events = {};   // marked on the old x axis
   }
-  document.getElementById('upload-setup').hidden = true;
   uploadEditing = null;
   await addUploadRecord(rec);
   nextUpload();
@@ -2143,7 +2288,8 @@ async function ueAuto() {
 function downloadFormatFile(recs) {
   const list = (recs || []).filter(r => r && r.format);
   if (!list.length) { showAnalysisStatus('Upload a file first: its format is what gets saved.', 'warn'); return; }
-  const formats = list.map(r => ({ signature: r.format.signature || '', file: r.name, format: { ...r.format } }));
+  const sig = r => r.format.signature || (uploadEditing && uploadEditing.rec === r ? tableSignature(uploadEditing.table) : '');
+  const formats = list.map(r => ({ signature: sig(r), file: r.name, format: { ...r.format, signature: sig(r) } }));
   const name = (list[0].format.name || list[0].name.replace(/\.[^.]+$/, '')).replace(/[^\w.-]+/g, '_');
   saveFile(JSON.stringify({
     garden_upload_format: 1,
@@ -2254,6 +2400,7 @@ function setAnalysisTab(tab) {
   for (const id of ['upload-bar', 'upload-range']) document.getElementById(id).hidden = !uploads;
   if (!uploads) { document.getElementById('upload-setup').hidden = true; closeUploadEvents(); }
   else if (uploadEditing) document.getElementById('upload-setup').hidden = false;
+  else renderUploadSetupMin();
   document.getElementById('download-format-btn').hidden = !uploads;
   for (const id of ['mode-dayover-btn', 'mode-gaps-btn']) document.getElementById(id).hidden = uploads;
   if (uploads && (analysisMode === 'dayover' || analysisMode === 'gaps')) setAnalysisMode('timeseries');

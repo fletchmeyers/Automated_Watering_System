@@ -943,10 +943,17 @@ belongs to one browser on one device. A private window doesn't keep them,
 and the tab says so.
 
 Each file gets its own row in the field picker, tinted in its own colour
-the way a node is. The dot beside the name changes the colour. Its buttons:
+the way a node is: red for the first file, blue for the second, then
+purple, yellow and green. The file's fields are drawn in shades of its
+colour (the first file's in red, orange and pink; the second's in blue,
+teal-green and indigo), and its events in the colour itself, so a line or
+an event reads as belonging to its file. With more than one file plotted,
+the legend lists each file's fields under the file's name. The dot beside
+the name changes the colour, and its fields' shades follow. Its buttons:
 
 - **⚑ Events**: the flight events marked on the plot (see below).
 - **✎ Format**: how the file is read (the same editor as when it was added).
+  A ⚠ on it means the format it was read with left something out (below).
 - **⤓ CSV**: saves the file (or run) as a clean CSV, every column as read
   here. A serial-monitor log saved as `.txt` comes out without its
   messages, prompts and garbled lines.
@@ -955,7 +962,11 @@ the way a node is. The dot beside the name changes the colour. Its buttons:
 ### How a file is read: its format
 
 When a file arrives, the page guesses how to read it and shows the guess
-with a preview plot to check:
+in the format table, with a preview plot to check. Once the file is added,
+the table minimizes to one line (**▸ Format of** the file) above the field
+picker: click it to change something after exploring the plot, and ▾ to
+minimize it again. The guess is meant for any logger's file (a rocket's, or
+a car's temperature log):
 
 - **The layout.** Either one line of values per reading, or a reading
   spread over lines of `Name: value unit` (`bmp: Altitude: 309.1 meters
@@ -975,8 +986,9 @@ with a preview plot to check:
 - **The no-reading value.** A value the logger writes when it has nothing,
   like `-666.0` while the GPS has no fix, becomes a gap. -666, -999 and
   -9999 are spotted by themselves; the box takes any other.
-- **Each column's use.** A value to plot, the x axis, flight states, or
-  skip. Plotted columns also get a label and a unit. A unit in the header,
+- **Each column's use.** X axis, y axis, or skip. Columns on the y axis
+  also get a label and a unit. A text column on the y axis (states like
+  `ON_PAD`, `BOOSTER`) is marked as events where its value changes. A unit in the header,
   like `alt (m)`, is read automatically. The unit decides which fields share
   a y axis, and a °C or °F column follows the page's °C/°F switch.
 - **What the x axis holds:**
@@ -1006,9 +1018,16 @@ before the first reading. Values that match a column's first reading
 (latitude, longitude) are matched by themselves.
 
 The page remembers each format and reads the next file with the same
-columns without asking. **⤓ Format file** (in the editor, or Download →
-Format file) saves the format as a small `.format.json`. Upload it together
-with data files laid out the same way, on any device, to skip the questions.
+columns without asking. To skip the questions on another device, save
+either a modified data file (**⤓ CSV** on the file's row: the format rides
+along on its first line) or a separate format file (**⤓ Format file**, in
+the editor or under Download) and upload it next time. A format file
+uploaded alongside a data file reads it straight away, with the format
+table minimized. If the format leaves something out (columns it doesn't
+describe, columns with no name, no x axis, values of a reading before the
+data with no column), a ⚠ appears beside the minimized table: hover it (or
+tap it on a phone) for the list. What's left out is guessed. A format file
+that has none of the file's columns isn't used, and the table opens as usual.
 
 Only fields against the same kind of x axis can be plotted together (dates,
 time since a start, or rows). Ticking one of another kind unticks the
@@ -1017,7 +1036,7 @@ which overlays two flights.
 
 ### Flight events
 
-**Mark flight events** puts launch, 2nd stage ignition, apogee, chute
+**Mark events** puts launch, 2nd stage ignition, apogee, chute
 deployment (drogue and main when the file says which) and landing on the
 plot:
 
