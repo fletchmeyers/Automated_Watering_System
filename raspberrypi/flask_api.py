@@ -33,6 +33,8 @@ sharded across separate worker processes.)
 import os
 import threading
 import time
+from datetime import datetime
+
 import db
 import requests
 
@@ -411,6 +413,43 @@ def api_available_fields():
     except Exception as e:
         print(f"[API] /api/available_fields query failed: {e}")
         return jsonify({"status": "error", "error": str(e)}), 500
+
+COVERAGE_HOURS_MAX = 2 * 24 * 60   # minutes: longer windows get "has data" only
+
+
+@app.route("/api/field_coverage", methods=["GET"])
+def api_field_coverage():
+    # Which fields have readings between start and end (ISO, end empty = now),
+    # so the analysis panel can grey out the ones that don't, and for windows
+    # up to two days how many clock hours have one (its default fields are
+    # ones with no real gaps). Needs db.INDEXES: without them each lookup
+    # would read the whole table, so it says so instead (deploy/install.sh
+    # builds them).
+    start = request.args.get("start", type=str)
+    end = request.args.get("end", type=str) or None
+    if not start:
+        return jsonify({"status": "error", "error": "start is required"}), 400
+    try:
+        conn = db.get_connection()
+        try:
+            if db.missing_indexes(conn):
+                return jsonify({"status": "error", "error": "sensors.db has no indexes yet: run deploy/install.sh"}), 503
+            fields = [(f["node_id"], f["sensor_type"], f["key"]) for f in _available_fields.get(conn)]
+            try:
+                began = datetime.fromisoformat(start)
+                ended = datetime.fromisoformat(end) if end else datetime.now()
+                hours = (ended - began).total_seconds() <= COVERAGE_HOURS_MAX * 60
+            except ValueError:
+                return jsonify({"status": "error", "error": "start/end must be ISO times"}), 400
+            coverage = db.field_coverage(conn, fields, start, end, hours=hours)
+        finally:
+            conn.close()
+        return jsonify({"status": "ok", "fields": [
+            {"node_id": n, "sensor_type": t, "key": k, **cov} for (n, t, k), cov in coverage.items()]})
+    except Exception as e:
+        print(f"[API] /api/field_coverage failed: {e}")
+        return jsonify({"status": "error", "error": str(e)}), 500
+
 
 @app.route("/api/weather/<source>", methods=["GET"])
 def api_weather(source):

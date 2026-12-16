@@ -106,3 +106,33 @@ def test_node_info_says_the_pis_time(api):
     import re
     now = api.get("/api/node_info").get_json()["now"]
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", now)
+
+
+def test_field_coverage(tmp_path, monkeypatch):
+    import sqlite3
+    import db
+    path = tmp_path / "sensors.db"
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE readings (ts TEXT, node_id INTEGER, sensor_type TEXT, key TEXT, value REAL)")
+    db.insert_batch(conn, [{"t": "s0", "n": 1, "ts": "2026-12-15T10:00:00", "m": 800},
+                           {"t": "uv", "n": 1, "ts": "2026-12-01T10:00:00", "lux": 5.0}])
+    conn.close()
+    monkeypatch.setattr(db, "DB_FILE", path)
+    monkeypatch.setattr(flask_api, "_available_fields", db.AvailableFields())
+    client = flask_api.app.test_client()
+    url = "/api/field_coverage?start=2026-12-15T00:00:00&end=2026-12-15T23:59:00"
+
+    # no indexes yet: it says so rather than reading the whole table per field
+    resp = client.get(url)
+    assert resp.status_code == 503 and "install.sh" in resp.get_json()["error"]
+
+    conn = sqlite3.connect(path)
+    db.create_indexes(conn)
+    conn.close()
+    got = {(f["sensor_type"], f["key"]): f for f in client.get(url).get_json()["fields"]}
+    assert got[("s0", "m")]["has"] and got[("s0", "m")]["hours"] == 1
+    assert not got[("uv", "lux")]["has"]
+    # a month: has-only
+    month = client.get("/api/field_coverage?start=2026-11-20T00:00:00&end=2026-12-16T00:00:00").get_json()
+    assert all("hours" not in f for f in month["fields"]) and all(f["has"] for f in month["fields"])
+    assert client.get("/api/field_coverage").status_code == 400

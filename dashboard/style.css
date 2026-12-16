@@ -1326,6 +1326,11 @@
     border-color: var(--field-color, var(--teal));
   }
 
+  /* No readings in the picked time window (still pickable) */
+  .field-chip.no-data { opacity: 0.4; border-style: dashed; }
+  .field-chip.no-data:hover { opacity: 0.7; }
+  option.no-data { color: var(--muted); }
+
   /* Analysis field picker: one row of checkboxes per node */
   .field-group {
     display: flex;

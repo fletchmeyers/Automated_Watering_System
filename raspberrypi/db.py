@@ -87,6 +87,61 @@ def insert_batch(conn, packets):
     conn.commit()
 
 
+# Without these, every time-window query reads the whole table: ~5 s each on a
+# Pi 3B by December 2026, and a page load makes several at once.
+#   readings_ts     — "the last N minutes" across every sensor (the cards)
+#   readings_series — one node's sensor over a window (the analysis panel)
+INDEXES = {
+    "readings_ts":     "ts",
+    "readings_series": "node_id, sensor_type, ts",
+}
+
+
+def missing_indexes(conn):
+    '''Which of INDEXES sensors.db doesn't have yet.'''
+    have = {row[1] for row in conn.execute("PRAGMA index_list(readings)")}
+    return [name for name in INDEXES if name not in have]
+
+
+def create_indexes(conn):
+    '''Build any of INDEXES that are missing; returns their names. On a big
+    table this takes a while and holds the database's write lock throughout,
+    so run it with the services that write stopped (deploy/install.sh does).'''
+    made = []
+    for name in missing_indexes(conn):
+        conn.execute(f"CREATE INDEX IF NOT EXISTS {name} ON readings ({INDEXES[name]})")
+        conn.commit()
+        made.append(name)
+    return made
+
+
+def field_coverage(conn, fields, start, end=None, hours=False):
+    '''Which of fields ((node_id, sensor_type, key) tuples) have a reading
+    between start and end (ISO strings; end None = now), as
+    {(node_id, sensor_type, key): {"has": bool, "hours": int}}.
+
+    hours=True also counts the distinct clock hours with a reading (one pass
+    over the window's rows through readings_ts: meant for a day or two, not
+    a month). Otherwise each field is a single lookup in readings_series.'''
+    end = end or "9999"
+    out = {f: {"has": False} for f in fields}
+    if hours:
+        for n, t, k, count in conn.execute(
+                "SELECT node_id, sensor_type, key, COUNT(DISTINCT substr(ts, 1, 13)) FROM readings "
+                "WHERE ts >= ? AND ts <= ? GROUP BY node_id, sensor_type, key", (start, end)):
+            if (n, t, k) in out:
+                out[(n, t, k)] = {"has": True, "hours": count}
+        for f, cov in out.items():
+            cov.setdefault("hours", 0)
+        return out
+    for n, t, k in fields:
+        row = conn.execute(
+            "SELECT 1 FROM readings WHERE node_id = ? AND sensor_type = ? AND ts >= ? AND ts <= ? "
+            "AND key = ? LIMIT 1", (n, t, start, end, k)).fetchone()
+        out[(n, t, k)]["has"] = row is not None
+    return out
+
+
 def latest_rowid(conn):
     '''The newest row's rowid: a cursor for "what's been added since"
     (rows are only ever appended, so a higher rowid is a newer row).'''
@@ -95,8 +150,9 @@ def latest_rowid(conn):
 
 def latest_value(conn, node_id, sensor_type, key, since, recent_rows=20000):
     '''node_id's newest sensor_type/key reading taken at or after since (an
-    ISO timestamp), or None. Only the last recent_rows rows are searched (the
-    table has no index, and anything that recent is near the end).'''
+    ISO timestamp), or None. Only the last recent_rows rows are searched
+    (anything that recent is near the end, and it stays quick on a Pi whose
+    database doesn't have INDEXES yet).'''
     row = conn.execute(
         "SELECT value FROM readings WHERE rowid > (SELECT COALESCE(MAX(rowid), 0) FROM readings) - ? "
         "AND node_id = ? AND sensor_type = ? AND key = ? AND ts >= ? ORDER BY ts DESC LIMIT 1",
@@ -224,3 +280,27 @@ def pivot_to_packets(rows):
         packets[group_key][key] = value
 
     return [packets[k] for k in order]
+
+
+if __name__ == "__main__":
+    # python3 db.py --indexes : build the missing INDEXES (deploy/install.sh
+    # runs this with the services stopped)
+    import sys
+    import time
+    if sys.argv[1:] != ["--indexes"]:
+        sys.exit("usage: python3 db.py --indexes")
+    if not DB_FILE.exists():
+        print("   no sensors.db yet; nothing to index")
+        sys.exit(0)
+    conn = get_connection()
+    conn.execute("PRAGMA busy_timeout = 30000")
+    todo = missing_indexes(conn)
+    if not todo:
+        print("   sensors.db's indexes are already there")
+    for name in todo:
+        print(f"   building {name} (can take a few minutes on a big database)...", flush=True)
+        began = time.monotonic()
+        conn.execute(f"CREATE INDEX IF NOT EXISTS {name} ON readings ({INDEXES[name]})")
+        conn.commit()
+        print(f"   built {name} in {time.monotonic() - began:.0f} s")
+    conn.close()
