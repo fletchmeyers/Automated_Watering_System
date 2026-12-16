@@ -970,6 +970,14 @@
     font-weight: 500;
   }
 
+  /* Other Sensors: each type's latest values, as a small table */
+  .other-sensor + .other-sensor { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
+  .other-title { font-size: 12px; font-weight: 600; margin-bottom: 4px; display: flex; gap: 8px; align-items: baseline; }
+  .other-type, .other-ago { font-family: var(--font-mono); font-size: 10px; color: var(--muted); font-weight: 400; }
+  .other-ago { margin-left: auto; }
+  .other-row { display: flex; justify-content: space-between; gap: 12px; font-family: var(--font-mono); font-size: 12px; padding: 2px 0; }
+  .other-key { color: var(--muted); }
+
   .soil-grid {
     display: grid;
     grid-template-columns: repeat(3, 1fr);

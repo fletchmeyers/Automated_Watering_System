@@ -453,8 +453,9 @@ function setCardWide(el, wide) {
   el.classList.toggle('card-wide', wide);
 }
 
+// soilData: { s0: packet, s1: packet, ... } (or "soil": the M0's older name)
 function renderSoil(el, soilData) {
-  const present = [0, 1, 2].filter(id => soilData[id]);
+  const present = Object.keys(soilData).sort(bySlot);
   const info = nodeInfo(el.dataset.node);
   const node = info.short;   // shown on each gauge in a combined card
 
@@ -469,9 +470,10 @@ function renderSoil(el, soilData) {
   }
 
   let html = `<div class="soil-grid" style="grid-template-columns:repeat(${present.length}, 1fr)">`;
-  for (const id of present) {
-    const d = soilData[id];
-    const calibration = info.soil?.[`s${id}`];
+  for (const type of present) {
+    const d = soilData[type];
+    const id = type === 'soil' ? '' : type.slice(1);   // the sensor's number
+    const calibration = info.soil?.[type];
     const calibrating = calibration?.auto;
     if (calibrating) {
       // Still calibrating itself (soil_calibration.py on the Pi): there's
@@ -483,7 +485,7 @@ function renderSoil(el, soilData) {
           <div class="soil-pct" style="color:${SOIL_CALIBRATING_COLOR}">${Math.round(d.m)}</div>
         </div>
         <div class="soil-label">SENSOR ${id}</div>
-        <div class="soil-node">${node} · ${id}</div>
+        <div class="soil-node">${node}${id ? ` · ${id}` : ''}</div>
         <div class="soil-calibrating">${status.short}</div>
         <div class="soil-temp">${formatTemp(d.tmp).toFixed(1)}${tempUnitLabel()}</div>
       </div>`;
@@ -497,7 +499,7 @@ function renderSoil(el, soilData) {
         <div class="soil-pct" style="color:${color}">${pct}%</div>
       </div>
       <div class="soil-label" title="${calibration ? `Calibrated: dry ${calibration.dry ?? '–'}, wet ${calibration.wet ?? '–'}; raw ${d.m}` : `Not calibrated; raw ${d.m}`}">SENSOR ${id}${calibration ? '' : '<span class="soil-uncal">*</span>'}</div>
-      <div class="soil-node">${node} · ${id}</div>
+      <div class="soil-node">${node}${id ? ` · ${id}` : ''}</div>
       <div class="soil-temp">${formatTemp(d.tmp).toFixed(1)}${tempUnitLabel()}</div>
     </div>`;
   }
@@ -506,16 +508,14 @@ function renderSoil(el, soilData) {
   cardBody(el).innerHTML = html;
 }
 
-// Power monitor node labels — edit these to match what each INA238 is actually measuring
-const POWER_NODE_LABELS = {
-  0: 'pw0 · monitor 0',
-  1: 'pw1 · monitor 1',
-  2: 'pw2 · monitor 2',
-  3: 'pw3 · monitor 3',
-};
+// Power monitor labels — add an entry ('pw0': 'solar panel') to say what an
+// INA238 is actually measuring; any other is "pwN · monitor N"
+const POWER_NODE_LABELS = {};
+function powerLabel(type) { return POWER_NODE_LABELS[type] || `${type} · monitor ${type.slice(2)}`; }
 
+// powerData: { pw0: packet, pw1: packet, ... }
 function renderPower(el, powerData) {
-  const present = [0, 1, 2, 3].filter(id => powerData[id]);
+  const present = Object.keys(powerData).sort(bySlot);
 
   if (!present.length) setBadge(el, 'badge-gray', 'no data');
   else setBadge(el, 'badge-blue', `${present.length} active`);
@@ -543,7 +543,7 @@ function renderPower(el, powerData) {
     const maNum = d.ma ?? 0;
     const maColor = maNum > 9000 ? '#f85149' : maNum > 5000 ? '#d29922' : '#58a6ff';
     html += `<div class="power-node">
-      <div class="power-node-label">${POWER_NODE_LABELS[id]}</div>
+      <div class="power-node-label">${powerLabel(id)}</div>
       <div class="power-metrics">
         <div class="power-metric-inner">
           <div class="power-metric-val" style="color:#58a6ff">${v}</div>
@@ -1192,16 +1192,63 @@ function initWeatherToggle() {
 // `types` are the packet types the card covers (null = every node gets one);
 // `badge` cards show a status badge, the rest a fixed chip label.
 
+// Any node can send any of these, so nothing here is tied to a node: soil
+// sensors and power monitors are numbered (s0, s1, ... and pw0, pw1, ...)
+// however many there are, and "soil" is the M0's name for its one soil
+// sensor before it used s0.
+const SOIL_TYPE = /^(s\d+|soil)$/;
+const POWER_TYPE = /^pw\d+$/;
+
+// Packet types shown somewhere other than a sensor card: radio/system and
+// signal in the node's details row, the Pi's power in its header chip (the
+// node's battery type, batt or vbat, is in its details row too).
+const SHOWN_ELSEWHERE = new Set(['rt', 'sig', 'pipwr', 'ts', 'sync', 'sync_ack']);
+
 const SENSOR_CARDS = [
-  { kind: 'batt',   title: 'Lipo',                   types: ['batt'],                     badge: true },
-  { kind: 'sht',    title: 'Temperature & Humidity', types: ['sht'],                      label: 'SHT40' },
-  { kind: 'voc',    title: 'Air Quality (VOC)',      types: ['voc'],                      badge: true },
-  { kind: 'uv',     title: 'UV & Light',             types: ['uv'],                       label: 'LTR390' },
-  { kind: 'soil',   title: 'Soil Sensors',           types: ['s0', 's1', 's2'],           label: 'Seesaw' },
-  { kind: 'power',  title: 'Battery',                types: ['pw0', 'pw1', 'pw2', 'pw3'], badge: true },
+  { kind: 'batt',   title: 'Lipo',                   match: t => t === 'batt',         badge: true },
+  { kind: 'sht',    title: 'Temperature & Humidity', match: t => t === 'sht',          label: 'SHT40' },
+  { kind: 'voc',    title: 'Air Quality (VOC)',      match: t => t === 'voc',          badge: true },
+  { kind: 'uv',     title: 'UV & Light',             match: t => t === 'uv',           label: 'LTR390' },
+  { kind: 'soil',   title: 'Soil Sensors',           match: t => SOIL_TYPE.test(t),    label: 'Seesaw', several: true },
+  { kind: 'power',  title: 'Battery',                match: t => POWER_TYPE.test(t),   badge: true, several: true },
+  // Anything else a node sends (a sensor added later, or one only another
+  // node usually has): its latest values, so no reading is ever invisible
+  { kind: 'other',  title: 'Other Sensors',          match: (t, n) => isOtherSensor(t, n), label: 'raw', several: true },
 ];
 // Sensor health and radio/system aren't cards: they're in each node's details
 // row (renderNodePanels).
+
+function isOtherSensor(t, n) {
+  if (SHOWN_ELSEWHERE.has(t) || t === (nodeInfo(n).battery || DEFAULT_BATTERY).type) return false;
+  return !SENSOR_CARDS.some(s => s.kind !== 'other' && s.match(t, n));
+}
+
+// Numbered types in slot order (s2 before s10), the unnumbered one first
+function bySlot(a, b) {
+  const num = t => { const m = /\d+$/.exec(t); return m ? Number(m[0]) : -1; };
+  return num(a) - num(b) || (a < b ? -1 : a > b ? 1 : 0);
+}
+
+// Readable names for packet types and keys (the analysis panel's labels for
+// fields it has no entry for, and the Other Sensors card)
+const SENSOR_TYPE_NAMES = {
+  soil: 'Soil', sht: 'Ambient', uv: 'UV & Light', voc: 'VOC', batt: 'Lipo', vbat: 'Board',
+  rt: 'Radio', sig: 'Radio Signal', pipwr: 'Pi Power',
+};
+const SENSOR_KEY_NAMES = {
+  m: 'Moisture', tmp: 'Temp', rh: 'Humidity', lux: 'Light (lux)', uvi: 'UV Index', uv: 'UV (raw)',
+  voc: 'VOC (raw)', soc: '%', v: 'Voltage', ma: 'Current', mw: 'Wattage', rssi: 'dBm',
+  weakest: 'Weakest (dBm)', vout: 'Supply Voltage', iout: 'Current (A)', vbat: 'Battery Voltage',
+  on_battery: 'On Battery (1 = yes)', charging: 'Charging (1 = yes)',
+};
+function sensorTypeName(t) {
+  if (SENSOR_TYPE_NAMES[t]) return SENSOR_TYPE_NAMES[t];
+  let m = /^s(\d+)$/.exec(t);
+  if (m) return `Soil ${m[1]}`;
+  m = /^pw(\d+)$/.exec(t);
+  return m ? `Battery ${m[1]}` : t;
+}
+function sensorKeyName(k) { return SENSOR_KEY_NAMES[k] || k; }
 
 function sensorCardId(kind, node) { return `card-${kind}-n${node}`; }
 
@@ -1239,23 +1286,45 @@ function renderSensorCard(el, kind, np) {
       return renderVOC(el, getLatest(np, 'voc'), getHistory(np, 'voc', 'voc'));
     case 'uv':
       return renderUV(el, getLatest(np, 'uv'), getHistory(np, 'uv', 'lux'));
-    case 'soil': {
-      const soilData = {};
-      for (const id of [0, 1, 2]) {
-        const s = getLatest(np, `s${id}`);
-        if (s) soilData[id] = s;
-      }
-      return renderSoil(el, soilData);
-    }
-    case 'power': {
-      const powerData = {};
-      for (const id of [0, 1, 2, 3]) {
-        const p = getLatest(np, `pw${id}`);
-        if (p) powerData[id] = p;
-      }
-      return renderPower(el, powerData);
-    }
+    case 'soil':
+      return renderSoil(el, latestOfEach(np, t => SOIL_TYPE.test(t)));
+    case 'power':
+      return renderPower(el, latestOfEach(np, t => POWER_TYPE.test(t)));
+    case 'other':
+      return renderOther(el, latestOfEach(np, t => isOtherSensor(t, el.dataset.node)));
   }
+}
+
+// { type: its latest packet } for each matching type in view, in slot order
+function latestOfEach(np, match) {
+  const out = {};
+  for (const t of [...new Set(np.map(p => p.t))].filter(match).sort(bySlot)) out[t] = getLatest(np, t);
+  return out;
+}
+
+const PACKET_META = new Set(['n', 't', 'ts', 'q']);
+
+function formatSensorValue(key, v) {
+  if (typeof v !== 'number') return String(v);
+  if (key === 'tmp') return `${formatTemp(v).toFixed(1)}${tempUnitLabel()}`;
+  return Number.isInteger(v) ? String(v) : String(+v.toPrecision(4));
+}
+
+function renderOther(el, latest) {
+  const types = Object.keys(latest);
+  if (!types.length) {
+    cardBody(el).innerHTML = '<div class="no-data">No data</div>';
+    return;
+  }
+  cardBody(el).innerHTML = types.map(t => {
+    const p = latest[t];
+    const rows = Object.keys(p).filter(k => !PACKET_META.has(k)).map(k => `<div class="other-row">
+        <span class="other-key">${sensorKeyName(k)}</span><span class="other-val">${formatSensorValue(k, p[k])}</span>
+      </div>`).join('');
+    return `<div class="other-sensor">
+      <div class="other-title">${sensorTypeName(t)}${sensorTypeName(t) !== t ? ` <span class="other-type">${t}</span>` : ''}
+        <span class="other-ago">${minutesAgo(p.ts) || ''}</span></div>${rows}</div>`;
+  }).join('');
 }
 
 // ── Sensors a node has taken offline ──────────────────────────────────────────
@@ -1273,15 +1342,15 @@ function markOfflineSensors(byNode) {
     const n = Number(id);
     const off = sensorsOff(n);
     for (const spec of SENSOR_CARDS) {
-      const names = spec.types.filter(t => off[t]);
+      const names = Object.keys(off).filter(t => spec.match(t, n));
       if (!names.length) continue;
       const el = ensureSensorCard(spec, n);
-      if (!(byNode[n] || []).some(p => spec.types.includes(p.t))) {
+      if (!(byNode[n] || []).some(p => spec.match(p.t, n))) {
         cardBody(el).innerHTML = '<div class="no-data">No readings</div>';
       }
       if (spec.badge) setBadge(el, 'badge-red', 'offline');
       const since = names.map(t => off[t]).sort()[0].replace('T', ' ').slice(0, 16);
-      const which = spec.types.length > 1 ? ` (${names.join(', ')})` : '';
+      const which = spec.several ? ` (${names.join(', ')})` : '';
       cardBody(el).insertAdjacentHTML('afterbegin', `<div class="sensor-offline">
         <div class="sensor-offline-title">⚠ Offline${which} since ${since}</div>
         <div class="sensor-offline-note">It kept failing or dragging, so the node stopped reading it
@@ -1310,7 +1379,7 @@ function renderAll(packets) {
   for (const node of Object.keys(byNode).map(Number).sort((a, b) => a - b)) {
     const np = byNode[node];
     for (const spec of SENSOR_CARDS) {
-      if (!np.some(p => spec.types.includes(p.t))) continue;
+      if (!np.some(p => spec.match(p.t, node))) continue;
       renderSensorCard(ensureSensorCard(spec, node), spec.kind, np);
     }
   }

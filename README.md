@@ -930,6 +930,17 @@ awake (not in its overnight sleep), since standby disconnects its USB.
 
 ---
 
+## Any sensor on any node
+
+Nothing on the dashboard is tied to which node has which sensor. A node gets
+a card for each kind of sensor it reports: soil sensors and power monitors
+however many there are (`s0`, `s1`, ... `s9`; `pw0`, `pw1`, ...), and
+anything the dashboard has no card for (a new sensor, or a node's `vbat`
+when its battery is a Lipo) goes on that node's **Other Sensors** card with
+its latest values. The Analysis card offers every field a node has ever
+logged; one it has no name for is labelled from its type and key (e.g.
+"Soil · Moisture" for the M0's older `soil` packets).
+
 ## The Analysis card's fields
 
 When the page opens, the Garden tab picks two fields that have a reading in

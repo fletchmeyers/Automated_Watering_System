@@ -52,7 +52,36 @@ const FIELD_COLORS = ['#39d0c4', '#58a6ff', '#bc8cff', '#d29922', '#3fb950', '#f
 
 // Field ids are "<node>.<sensor_type>.<key>", e.g. "2.batt.soc".
 function makeField(node, def) {
-  return { ...def, node: Number(node), def: FIELD_DEFS.indexOf(def), id: `${node}.${def.type}.${def.key}` };
+  return { ...def, node: Number(node), def: def.index ?? FIELD_DEFS.indexOf(def), id: `${node}.${def.type}.${def.key}` };
+}
+
+// A field FIELD_DEFS has no entry for (a fourth soil sensor, the M0's old
+// "soil", a key added to a packet later...): made up from its type and key,
+// so whatever a node logs can be plotted. Kept, so its index (and color)
+// stays the same between rebuilds.
+const extraFieldDefs = new Map();
+function fieldDefFor(type, key) {
+  const known = FIELD_DEFS.find(d => d.type === type && d.key === key);
+  if (known) return known;
+  const id = `${type}.${key}`;
+  if (!extraFieldDefs.has(id)) {
+    const label = type === 'pipwr' ? sensorKeyName(key) : `${sensorTypeName(type)} · ${sensorKeyName(key)}`;
+    extraFieldDefs.set(id, { type, key, label, index: FIELD_DEFS.length + extraFieldDefs.size });
+  }
+  return extraFieldDefs.get(id);
+}
+
+// Where a field goes in its node's row: beside the fields of its own sensor,
+// or for a new sensor beside its kind (soil, power monitors), else at the end
+function fieldOrder(def) {
+  const last = re => FIELD_DEFS.reduce((at, d, i) => re.test(d.type) ? i : at, -1);
+  let typeRank = FIELD_DEFS.findIndex(d => d.type === def.type);
+  if (typeRank < 0) {
+    typeRank = /^(s\d+|soil)$/.test(def.type) ? last(/^s\d+$/) + 0.5
+      : /^pw\d+$/.test(def.type) ? last(/^pw\d+$/) + 0.5 : FIELD_DEFS.length;
+  }
+  const keyRank = FIELD_DEFS.indexOf(def);
+  return [typeRank, keyRank < 0 ? FIELD_DEFS.length : keyRank];
 }
 
 // The fields currently offered in the pickers — rebuilt by buildFieldPicker().
@@ -266,15 +295,19 @@ function pickDefaultFields() {
 
 function visibleAnalysisFields() {
   if (analysisTab === 'uploads') return uploadFields();
-  const nodes = availableFieldKeys
-    ? knownNodeIds([...availableFieldKeys].map(k => k.split('.')[0]))
-    : knownNodeIds();
+  // Not known which fields have data (an old Pi, or the request failed):
+  // every listed field on every node
+  if (!availableFieldKeys) return knownNodeIds().flatMap(node => FIELD_DEFS.map(def => makeField(node, def)));
+  // Otherwise every field any node has logged, listed or not
+  const keys = [...availableFieldKeys].map(k => k.split('.'));
   const fields = [];
-  for (const node of nodes) {
-    for (const def of FIELD_DEFS) {
-      const f = makeField(node, def);
-      if (!availableFieldKeys || availableFieldKeys.has(f.id)) fields.push(f);
-    }
+  for (const node of knownNodeIds(keys.map(k => k[0]))) {
+    const defs = keys.filter(k => Number(k[0]) === node).map(([, type, key]) => fieldDefFor(type, key));
+    defs.sort((a, b) => {
+      const [ta, ka] = fieldOrder(a), [tb, kb] = fieldOrder(b);
+      return ta - tb || bySlot(a.type, b.type) || ka - kb || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+    });
+    fields.push(...defs.map(def => makeField(node, def)));
   }
   return fields;
 }
