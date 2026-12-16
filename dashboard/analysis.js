@@ -149,6 +149,7 @@ function clearFields() {
   });
   assignCheckedColors();
   updateShareAxesBtn();
+  if (analysisTab === 'garden') markFieldCoverage();
 }
 
 // Every field whose raw key is "tmp" is a temperature reading (soil ×3,
@@ -250,13 +251,45 @@ function fieldHasData(id) {
   return !!(c && c.has);
 }
 
+// Nodes whose fields without data are shown (each node's switch; remembered
+// in this browser). Hidden by default; a ticked one always shows, so it can
+// be unticked.
+const SHOW_EMPTY_KEY = 'gardenAnalysisShowEmptyFields';
+const showEmptyNodes = (() => {
+  try { return new Set(JSON.parse(localStorage.getItem(SHOW_EMPTY_KEY)) || []); } catch (e) { return new Set(); }
+})();
+
+function setShowEmptyFields(node, show) {
+  if (show) showEmptyNodes.add(String(node)); else showEmptyNodes.delete(String(node));
+  try { localStorage.setItem(SHOW_EMPTY_KEY, JSON.stringify([...showEmptyNodes])); } catch (e) { /* non-fatal */ }
+  markFieldCoverage();
+}
+
 function markFieldCoverage() {
   if (analysisTab !== 'garden') return;
   const note = 'No readings in this time window';
-  document.querySelectorAll('#ts-field-picker .field-chip').forEach(chip => {
-    const none = !fieldHasData(chip.dataset.field);
-    chip.classList.toggle('no-data', none);
-    if (none) chip.title = note; else chip.removeAttribute('title');
+  document.querySelectorAll('#ts-field-picker .field-group[data-node]').forEach(group => {
+    const toggle = group.querySelector('.empty-toggle');
+    const chips = [...group.querySelectorAll('.field-chip')];
+    // the picker's own order (from before any were moved to the end)
+    chips.forEach((chip, i) => { if (chip.dataset.order == null) chip.dataset.order = i; });
+    chips.sort((a, b) => a.dataset.order - b.dataset.order);
+    const empty = chips.filter(chip => !fieldHasData(chip.dataset.field));
+    const show = showEmptyNodes.has(group.dataset.node);
+    // with data first, then the switch, then the ones without
+    for (const chip of chips) {
+      const none = empty.includes(chip);
+      chip.classList.toggle('no-data', none);
+      if (none) chip.title = note; else chip.removeAttribute('title');
+      chip.hidden = none && !show && !chip.classList.contains('checked');
+      if (none) group.appendChild(chip); else group.insertBefore(chip, toggle);
+    }
+    toggle.hidden = !empty.length;
+    toggle.querySelector('input').checked = show;
+    toggle.title = show ? 'Hide the fields with no readings in this time window'
+      : 'Show the fields with no readings in this time window (greyed out, at the end)';
+    toggle.querySelector('.empty-toggle-text').textContent =
+      `${empty.length} without data`;
   });
   for (const id of ['scatter-x-select', 'scatter-y-select', 'dayover-field-select']) {
     document.querySelectorAll(`#${id} option`).forEach(opt => {
@@ -458,6 +491,7 @@ function toggleField(id, checked) {
   if (chip) chip.classList.toggle('checked', checked);
   assignCheckedColors();
   updateShareAxesBtn();
+  if (!checked && analysisTab === 'garden') markFieldCoverage();   // an unticked field without data may hide
 }
 
 function buildFieldPicker() {
@@ -488,8 +522,14 @@ function buildFieldPicker() {
                onchange="setFieldColor('${f.id}', this.value)">
       </span>`;
     }).join('');
-    return `<div class="field-group" style="--node-color:${info.color}">
+    // The switch for this node's fields without data (markFieldCoverage
+    // shows it, and moves those fields after it, once coverage is known)
+    return `<div class="field-group" style="--node-color:${info.color}" data-node="${node}">
       <span class="field-group-name">${info.name}</span>${chips}
+      <label class="empty-toggle" hidden>
+        <input type="checkbox" role="switch" onchange="setShowEmptyFields(${node}, this.checked)">
+        <span class="empty-toggle-text"></span>
+      </label>
     </div>`;
   }).join('');
   updateShareAxesBtn();
