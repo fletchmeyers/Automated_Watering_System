@@ -1338,6 +1338,49 @@
   .field-chip.no-data { opacity: 0.4; border-style: dashed; }
   .field-chip.no-data:hover { opacity: 0.7; }
   option.no-data { color: var(--muted); }
+  .field-chip[hidden] { display: none; }
+
+  /* Each node's switch for its fields without data: they come after it */
+  .empty-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--muted);
+    padding: 4px 6px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .empty-toggle[hidden] { display: none; }
+  .empty-toggle input {
+    appearance: none;
+    -webkit-appearance: none;
+    position: relative;
+    width: 26px;
+    height: 14px;
+    margin: 0;
+    border-radius: 7px;
+    background: var(--bg3);
+    border: 1px solid var(--border);
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s;
+    flex-shrink: 0;
+  }
+  .empty-toggle input::before {
+    content: '';
+    position: absolute;
+    top: 1px;
+    left: 1px;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--muted);
+    transition: transform 0.15s, background 0.15s;
+  }
+  .empty-toggle input:checked { background: color-mix(in srgb, var(--teal) 35%, transparent); border-color: var(--teal); }
+  .empty-toggle input:checked::before { transform: translateX(12px); background: var(--teal); }
+  .empty-toggle input:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
 
   /* Analysis field picker: one row of checkboxes per node */
   .field-group {

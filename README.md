@@ -946,9 +946,12 @@ logged; one it has no name for is labelled from its type and key (e.g.
 When the page opens, the Garden tab picks two fields that have a reading in
 nearly every hour of the last 24 hours (from different sensors where it
 can), so an unplugged sensor is never the default. Fields with no readings
-in the picked time window are greyed out (and marked "(no data)" in the
-Scatter and Day/day dropdowns); they can still be ticked. Picking another
-window (6h, 7d, a typed range) updates them. Both come from the API's
+in the picked time window are hidden behind a switch at the end of their
+node's row ("3 without data"): turn it on to show them there, greyed out
+(each node's switch is remembered in that browser). A ticked field always
+shows, so it can be unticked. They're marked "(no data)" in the Scatter and
+Day/day dropdowns. Picking another window (6h, 7d, a typed range) updates
+them. Both come from the API's
 `/api/field_coverage`, which needs the indexes `install.sh` builds; a Pi
 without it just greys nothing out.
 
