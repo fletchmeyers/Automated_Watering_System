@@ -570,6 +570,32 @@ function nearestJoin(aXs, aYs, bXs, bYs, toleranceMs = 15 * 60 * 1000) {
 
 // ── Plotting ──────────────────────────────────────────────────────────────────
 
+// Plotly (~3.5 MB) is only used here, so it isn't a <script> tag that holds up
+// the rest of the page: it starts downloading once the page has loaded (see
+// index.html), and anything that plots waits for it. A failed download (offline,
+// CDN down) is tried again on the next plot.
+const PLOTLY_URL = 'https://cdn.plot.ly/plotly-2.35.2.min.js';
+let plotlyLoading = null;
+
+function loadPlotly() {
+  if (typeof Plotly !== 'undefined') return Promise.resolve();
+  if (!plotlyLoading) {
+    plotlyLoading = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = PLOTLY_URL;
+      s.async = true;
+      s.onload = () => resolve();
+      s.onerror = () => {
+        s.remove();
+        plotlyLoading = null;   // let the next plot try again
+        reject(new Error("couldn't load the plotting library (Plotly). Offline? Press Plot to try again"));
+      };
+      document.head.appendChild(s);
+    });
+  }
+  return plotlyLoading;
+}
+
 const PLOTLY_LAYOUT_BASE = {
   paper_bgcolor: 'transparent',
   plot_bgcolor: 'transparent',
@@ -606,6 +632,10 @@ async function runAnalysisPlot() {
   lastMultiAxis = null;   // set again by plotMultiAxis() if this mode uses it
 
   try {
+    if (typeof Plotly === 'undefined') {
+      if (fetchIncrementally) showAnalysisStatus('loading...');
+      await loadPlotly();
+    }
     if (analysisMode === 'timeseries') {
       await plotTimeSeries(start, end);
     } else if (analysisMode === 'scatter') {

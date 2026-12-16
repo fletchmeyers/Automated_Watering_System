@@ -2156,7 +2156,9 @@ function refreshUploadPreview() {
 
 function drawUploadPreview(sets) {
   const el = document.getElementById('us-preview');
-  if (!el || typeof Plotly === 'undefined') return;
+  if (!el) return;
+  // Plotly still downloading: draw once it's here (if this editor is still open)
+  if (typeof Plotly === 'undefined') { loadPlotly().then(() => { if (uploadEditing) refreshUploadPreview(); }, () => {}); return; }
   const traces = [];
   const set = sets[0];
   if (!set) { Plotly.purge(el); return; }
