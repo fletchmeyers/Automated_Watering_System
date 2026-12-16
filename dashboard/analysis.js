@@ -175,6 +175,95 @@ async function fetchAvailableFields() {
   }
 }
 
+// ── Which fields have readings in the time window ─────────────────────────────
+// /api/field_coverage says which fields have a reading in the window (and, up
+// to two days, in how many clock hours). Fields without one are greyed out in
+// the pickers; the default fields are ones that covered the last day. null =
+// not known (an older Pi, or the request failed): nothing is greyed out.
+let fieldCoverage = null;     // Map field id -> { has, hours }
+let coverageFor = '';         // the window fieldCoverage is for
+let coverageRequest = 0;
+
+// The Garden tab's window, as runAnalysisPlot reads it ([start, null] = up to now)
+function gardenWindow() {
+  return [inputToIso(document.getElementById('range-start').value),
+          liveData ? null : inputToIso(document.getElementById('range-end').value)];
+}
+
+async function updateFieldCoverage() {
+  const [start, end] = gardenWindow();
+  if (!start) return;
+  const key = `${start}|${end || ''}`;
+  if (key === coverageFor) { markFieldCoverage(); return; }
+  const request = ++coverageRequest;
+  let coverage = null;
+  try {
+    const params = new URLSearchParams({ start });
+    if (end) params.set('end', end);
+    const resp = await fetch(`${API_BASE}/api/field_coverage?${params.toString()}`);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    if (data.status !== 'ok') throw new Error(data.error || 'unknown API error');
+    coverage = new Map(data.fields.map(f => [`${f.node_id}.${f.sensor_type}.${f.key}`, f]));
+  } catch (e) {
+    console.warn('[analysis] /api/field_coverage failed, nothing greyed out', e);
+  }
+  if (request !== coverageRequest) return;   // a newer window was asked for meanwhile
+  fieldCoverage = coverage;
+  coverageFor = coverage ? key : '';
+  markFieldCoverage();
+}
+
+// false only when the window is known to have no reading for the field
+function fieldHasData(id) {
+  if (!fieldCoverage) return true;
+  const c = fieldCoverage.get(id);
+  return !!(c && c.has);
+}
+
+function markFieldCoverage() {
+  if (analysisTab !== 'garden') return;
+  const note = 'No readings in this time window';
+  document.querySelectorAll('#ts-field-picker .field-chip').forEach(chip => {
+    const none = !fieldHasData(chip.dataset.field);
+    chip.classList.toggle('no-data', none);
+    if (none) chip.title = note; else chip.removeAttribute('title');
+  });
+  for (const id of ['scatter-x-select', 'scatter-y-select', 'dayover-field-select']) {
+    document.querySelectorAll(`#${id} option`).forEach(opt => {
+      const none = !fieldHasData(opt.value);
+      opt.classList.toggle('no-data', none);
+      opt.textContent = opt.textContent.replace(/ \(no data\)$/, '') + (none ? ' (no data)' : '');
+    });
+  }
+}
+
+// The fields picked when the page opens: two that have readings in nearly
+// every hour of the last day (the window opens on 24h), from different
+// sensors where possible, in FIELD_DEFS order (soil, then ambient, light...).
+// Without coverage (an older Pi), the built-in defaults stay.
+const DEFAULT_FIELD_COUNT = 2;
+const GOOD_COVERAGE_HOURS = 22;   // of the 24 (25 clock hours touched)
+
+function pickDefaultFields() {
+  if (!fieldCoverage) return;
+  const hours = f => (fieldCoverage.get(f.id) || {}).hours || 0;
+  const fields = visibleAnalysisFields().sort((a, b) => a.def - b.def || a.node - b.node);
+  let pool = fields.filter(f => hours(f) >= GOOD_COVERAGE_HOURS);
+  // nothing that steady: the best covered ones there are
+  if (!pool.length) pool = fields.filter(f => hours(f) > 0).sort((a, b) => hours(b) - hours(a));
+  const picked = [];
+  for (const f of pool) {
+    if (picked.length < DEFAULT_FIELD_COUNT && !picked.some(p => seriesKey(p) === seriesKey(f))) picked.push(f);
+  }
+  for (const f of pool) {   // only one sensor qualifies: two of its fields
+    if (picked.length < DEFAULT_FIELD_COUNT && !picked.includes(f)) picked.push(f);
+  }
+  if (!picked.length) return;
+  tsSelectedFields.clear();
+  picked.forEach(f => tsSelectedFields.add(f.id));
+}
+
 function visibleAnalysisFields() {
   if (analysisTab === 'uploads') return uploadFields();
   const nodes = availableFieldKeys
@@ -378,16 +467,21 @@ function buildFieldPicker() {
   xSel.innerHTML = opts;
   ySel.innerHTML = opts;
   // Defaults toward the "soil moisture vs UV" comparison that motivated
-  // scatter mode in the first place — fall back to whatever's first/second
-  // available if either of those specific fields has no data.
-  xSel.value = fields.some(f => f.id === '1.s2.m') ? '1.s2.m' : (fields[0]?.id ?? '');
-  ySel.value = fields.some(f => f.id === '1.uv.lux') ? '1.uv.lux' : (fields[1]?.id ?? fields[0]?.id ?? '');
+  // scatter mode in the first place — falling back to the picked fields (or
+  // whatever's first) if either has no readings in the window.
+  const withData = fields.filter(f => fieldHasData(f.id));
+  const picked = withData.filter(f => tsSelectedFields.has(f.id));
+  const prefer = (id, avoid = null) => withData.some(f => f.id === id) && id !== avoid ? id
+    : ([...picked, ...withData].find(f => f.id !== avoid)?.id ?? fields[0]?.id ?? '');
+  xSel.value = prefer('1.s2.m');
+  ySel.value = prefer('1.uv.lux', xSel.value);
 
   // Day-over-day defaults to lux — a diurnal cycle is exactly the pattern
   // this view exists to show off, and it makes a good first impression.
   const dayoverSel = document.getElementById('dayover-field-select');
   dayoverSel.innerHTML = opts;
-  dayoverSel.value = fields.some(f => f.id === '1.uv.lux') ? '1.uv.lux' : (fields[0]?.id ?? '');
+  dayoverSel.value = prefer('1.uv.lux');
+  markFieldCoverage();
 }
 
 // ── Time range: presets + custom, same fetch either way ───────────────────────
@@ -413,7 +507,9 @@ function applyPreset(minutes, btn) {
   document.getElementById('range-end').value = toLocalInputValue(end);
   document.querySelectorAll('.preset-btn').forEach(b => b.classList.remove('active'));
   if (btn) btn.classList.add('active');
+  const coverage = analysisTab === 'garden' ? updateFieldCoverage() : Promise.resolve();
   if (liveData && btn) runAnalysisPlot();
+  return coverage;
 }
 
 // ── Refresh window and Live data ──────────────────────────────────────────────
@@ -626,6 +722,8 @@ async function runAnalysisPlot() {
     : [inputToIso(document.getElementById('range-start').value),
        liveData ? null : inputToIso(document.getElementById('range-end').value)];   // live: up to now
   if (uploads) uploadView = null;
+  // the greyed-out fields follow the window (not on every live update)
+  else if (!fetchIncrementally) updateFieldCoverage();
 
   btn.disabled = true;
   if (!fetchIncrementally) showAnalysisStatus('loading...');   // a live update shouldn't flicker
@@ -1483,12 +1581,25 @@ async function plotDataGaps(start, end) {
   }, { responsive: true, displaylogo: false });
 }
 
+// How long the first plot waits for /api/field_coverage before going ahead
+// with the built-in default fields
+const COVERAGE_WAIT_MS = 6000;
+
 async function initAnalysisPanel() {
   await fetchAvailableFields(); // determines which checkboxes/options even show up
-  buildFieldPicker();
   buildPresetButtons();
   renderModeInfo(analysisMode); // HTML marks 'timeseries' active by default but never calls setAnalysisMode() for it
   const defaultBtn = document.querySelector('.preset-btn[data-minutes="1440"]');
-  applyPreset(1440, defaultBtn); // default range: last 24h
+  // default range: last 24h, and the default fields ones with data in it
+  await Promise.race([applyPreset(1440, defaultBtn), new Promise(r => setTimeout(r, COVERAGE_WAIT_MS))]);
+  pickDefaultFields();
+  buildFieldPicker();
+  // a typed-in range greys out its fields too
+  for (const id of ['range-start', 'range-end']) {
+    document.getElementById(id).addEventListener('change', () => {
+      document.querySelectorAll('.preset-btn').forEach(b => b.classList.remove('active'));
+      if (analysisTab === 'garden') updateFieldCoverage();
+    });
+  }
   runAnalysisPlot(); // draw something on load rather than an empty panel
 }

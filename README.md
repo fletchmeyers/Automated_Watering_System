@@ -178,9 +178,14 @@ Run it as your normal user — it calls `sudo` itself:
 ~/Automated_Watering_System/deploy/install.sh
 ```
 
-It's safe to re-run after any `git pull` that touches `deploy/`. It also
-moves the Pi's data out of the old `indoor/` folder into `raspberrypi/`
-if it finds any there (the October 2026 folder rename).
+It's safe to re-run after any `git pull` that touches `deploy/` or
+`raspberrypi/`. It also moves the Pi's data out of the old `indoor/` folder
+into `raspberrypi/` if it finds any there (the October 2026 folder rename),
+and builds any missing `sensors.db` indexes (`db.INDEXES`) while the
+services are stopped. Without them every time-window query reads the whole
+table (about 5 s each on a Pi 3B by December 2026). The first build takes
+a minute or two and roughly doubles the database's size; after that
+it's instant.
 
 Watch live output:
 
@@ -924,6 +929,17 @@ once before the first USB sync. The M0 needs nothing extra, but must be
 awake (not in its overnight sleep), since standby disconnects its USB.
 
 ---
+
+## The Analysis card's fields
+
+When the page opens, the Garden tab picks two fields that have a reading in
+nearly every hour of the last 24 hours (from different sensors where it
+can), so an unplugged sensor is never the default. Fields with no readings
+in the picked time window are greyed out (and marked "(no data)" in the
+Scatter and Day/day dropdowns); they can still be ticked. Picking another
+window (6h, 7d, a typed range) updates them. Both come from the API's
+`/api/field_coverage`, which needs the indexes `install.sh` builds; a Pi
+without it just greys nothing out.
 
 ## Plotting your own files (the dashboard's Uploads tab)
 

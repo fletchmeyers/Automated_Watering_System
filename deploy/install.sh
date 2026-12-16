@@ -10,6 +10,7 @@
 #   2. moves the Pi's untracked data (sensors.db, node_info.json, archive/,
 #      data_from_pico.txt) from the old indoor/ folder into raspberrypi/,
 #      if it is still there
+#      and builds any missing sensors.db indexes (slow the first time only)
 #   3. creates /etc/garden-api.env for the weather API keys if it doesn't
 #      exist, copying any keys already in the installed garden-api.service
 #   4. fills <username> into the deploy/ unit templates, installs them,
@@ -66,6 +67,11 @@ if [ -d "$OLD" ]; then
 fi
 [ -e "$NEW/sensors.db" ] && echo "   sensors.db is in raspberrypi/" \
     || echo "   no sensors.db yet; radio_nodes.py will create one"
+
+# With the services stopped, nothing else is writing: build any missing
+# indexes (db.INDEXES; only slow the first time)
+echo "== Database indexes"
+python3 "$NEW/db.py" --indexes
 
 echo "== Weather API keys ($ENV_FILE)"
 if sudo test -e "$ENV_FILE"; then
